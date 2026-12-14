@@ -1,11 +1,15 @@
-const CACHE_NAME = 'timebox-todo-pwa-v3';
+const CACHE_NAME = 'timebox-pwa-v2';
 const CORE_ASSETS = [
   './',
   './index.html',
-  './manifest.json',
-  './icon-192.png',
-  './icon-512.png',
-  './icon.svg'
+  './styles.css',
+  './app.js',
+  './manifest.webmanifest',
+  './icons/icon-192.png',
+  './icons/icon-512.png',
+  './icons/icon-maskable-512.png',
+  './icons/apple-touch-icon.png',
+  './icons/icon.svg'
 ];
 
 self.addEventListener('install', (event) => {
@@ -31,18 +35,16 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   if (event.request.method !== 'GET') return;
 
-  const isNavigation =
-    event.request.mode === 'navigate' ||
-    event.request.destination === 'document';
+  const url = new URL(event.request.url);
+  if (url.origin !== self.location.origin) return;
 
-  if (isNavigation) {
+  // Navigation requests: network first, fallback to cached index.html
+  if (event.request.mode === 'navigate') {
     event.respondWith(
       fetch(event.request)
         .then((response) => {
-          if (response && response.ok) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', copy));
-          }
+          const clone = response.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put('./index.html', clone));
           return response;
         })
         .catch(() => caches.match('./index.html'))
@@ -50,19 +52,20 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Static assets: cache first, update in background (stale-while-revalidate)
   event.respondWith(
     caches.match(event.request).then((cached) => {
-      const fetchPromise = fetch(event.request)
+      const networkFetch = fetch(event.request)
         .then((response) => {
-          if (response && (response.ok || response.type === 'opaque')) {
-            const copy = response.clone();
-            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy));
+          if (response && response.status === 200) {
+            const clone = response.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone));
           }
           return response;
         })
         .catch(() => cached);
 
-      return cached || fetchPromise;
+      return cached || networkFetch;
     })
   );
 });
