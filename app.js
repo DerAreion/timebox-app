@@ -1,13 +1,10 @@
 /* ==========================================================================
-   Timebox Planer — Offline-First PWA Logic
-   Features:
-   - Hauptlisten & Unterlisten (selecting a Hauptliste shows all Sublist tasks
-     with a small Sublist label)
-   - Fälligkeitsdatum editable on task click -> auto in "Mein Tag" & Calendar
-   - Calendar View with collapsible Month Grid (day numbers only) + Touch/Mouse
-     Drag & Drop onto any month day (auto adds to Mein Tag & Calendar for that day)
-   - Touch-resizable & collapsible Bottom Task Sheet in Calendar View
-   - Full Offline Service Worker + LocalStorage + JSON Backup
+   Timebox Planer — Offline-First PWA Logic (v3)
+   Neu in v3:
+   - Horizontales Wischen zwischen Aufgaben <-> Kalender
+   - Direkte Hauptlisten- & Unterlisten-Auswahl oben (ohne Burger-Menü)
+   - Drag & Drop: Großer Griff auf der rechten Seite + ganze Karte ziehbar
+   - Unterlisten-Filter zusätzlich im Kalender-Aufgabenfenster
    ========================================================================== */
 
 (() => {
@@ -22,10 +19,10 @@
   const TIMELINE_START_HOUR = 6;
   const TIMELINE_END_HOUR = 23;
   const SLOT_MINUTES = 30;
-  const SLOT_HEIGHT_PX = 28; // 56px per hour
+  const SLOT_HEIGHT_PX = 28;
 
   // =========================================================================
-  // Date Helpers (Strictly Local Timezone)
+  // Date Helpers
   // =========================================================================
 
   function getLocalDateStr(d = new Date()) {
@@ -99,7 +96,7 @@
   }
 
   // =========================================================================
-  // Default Starter State & Persistence
+  // Default State & Persistence
   // =========================================================================
 
   function createDefaultState() {
@@ -201,7 +198,7 @@
         selectedCalDate: today,
         calMonthYear: { year: now.getFullYear(), month: now.getMonth() },
         calMonthOpen: false,
-        calSheetFilter: { type: 'all', listId: null },
+        calSheetFilter: { type: 'all', listId: null, sublistId: null },
         sheetHeight: 240,
         sheetCollapsed: false,
         theme: window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
@@ -218,7 +215,11 @@
       return {
         lists: Array.isArray(parsed.lists) && parsed.lists.length ? parsed.lists : def.lists,
         tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
-        ui: { ...def.ui, ...(parsed.ui || {}) }
+        ui: {
+          ...def.ui,
+          ...(parsed.ui || {}),
+          calSheetFilter: { ...def.ui.calSheetFilter, ...((parsed.ui && parsed.ui.calSheetFilter) || {}) }
+        }
       };
     } catch {
       return createDefaultState();
@@ -236,7 +237,7 @@
   }
 
   // =========================================================================
-  // Domain Lookups & Business Rules
+  // Domain Lookups
   // =========================================================================
 
   function getListById(listId) {
@@ -254,14 +255,9 @@
     return task.dueDate === dateStr || task.manualMyDayDate === dateStr || task.scheduledDate === dateStr;
   }
 
-  function isTaskInMyDayToday(task) {
-    const today = getLocalDateStr();
-    return isTaskInMyDayForDate(task, today);
-  }
-
   function getTasksForFilter(filter, includeCompleted) {
     const today = getLocalDateStr();
-    let result = state.tasks.filter((t) => {
+    const result = state.tasks.filter((t) => {
       if (!includeCompleted && t.completed) return false;
       switch (filter.type) {
         case 'myday':
@@ -271,7 +267,6 @@
         case 'all':
           return true;
         case 'main':
-          // Main list shows ALL tasks directly in this Hauptliste AND all its Unterlisten!
           return t.listId === filter.listId;
         case 'sub':
           return t.listId === filter.listId && t.sublistId === filter.sublistId;
@@ -307,7 +302,7 @@
 
   const els = {
     app: document.getElementById('app'),
-    mobileMenuBtn: document.getElementById('mobileMenuBtn'),
+    mainSwipeArea: document.getElementById('mainSwipeArea'),
     offlineBadge: document.getElementById('offlineBadge'),
     tabTasks: document.getElementById('tabTasks'),
     tabCalendar: document.getElementById('tabCalendar'),
@@ -319,16 +314,16 @@
 
     // Tasks View
     tasksView: document.getElementById('tasksView'),
-    sidebar: document.getElementById('sidebar'),
-    sidebarBackdrop: document.getElementById('sidebarBackdrop'),
-    closeSidebarBtn: document.getElementById('closeSidebarBtn'),
     countMyDay: document.getElementById('countMyDay'),
     countPlanned: document.getElementById('countPlanned'),
     countAll: document.getElementById('countAll'),
     addMainListBtn: document.getElementById('addMainListBtn'),
     mainListsTree: document.getElementById('mainListsTree'),
-    mobileQuickChips: document.getElementById('mobileQuickChips'),
+    topMainListsBar: document.getElementById('topMainListsBar'),
+    topSublistsWrapper: document.getElementById('topSublistsWrapper'),
+    topSublistsBar: document.getElementById('topSublistsBar'),
     activeListTitle: document.getElementById('activeListTitle'),
+    editActiveListBtn: document.getElementById('editActiveListBtn'),
     activeListSubtitle: document.getElementById('activeListSubtitle'),
     showCompletedToggle: document.getElementById('showCompletedToggle'),
     quickAddForm: document.getElementById('quickAddForm'),
@@ -359,6 +354,7 @@
     sheetToggleBtn: document.getElementById('sheetToggleBtn'),
     sheetToggleIcon: document.getElementById('sheetToggleIcon'),
     sheetFilterBar: document.getElementById('sheetFilterBar'),
+    sheetSubfilterBar: document.getElementById('sheetSubfilterBar'),
     sheetTasksList: document.getElementById('sheetTasksList'),
 
     // Floating
@@ -407,7 +403,7 @@
   };
 
   // =========================================================================
-  // Toast Notifications
+  // Toast, Theme & Online Status
   // =========================================================================
 
   let toastTimer = null;
@@ -419,10 +415,6 @@
       els.toast.classList.add('hidden');
     }, 2800);
   }
-
-  // =========================================================================
-  // Theme & Online Status
-  // =========================================================================
 
   function applyTheme() {
     const isDark = state.ui.theme === 'dark';
@@ -440,20 +432,33 @@
   }
 
   // =========================================================================
-  // View Switching & Sidebar Drawer
+  // View Switching + Horizontale Wischfunktion (Aufgaben <-> Kalender)
   // =========================================================================
 
-  function setActiveView(view) {
+  let isSheetResizing = false;
+
+  function setActiveView(view, swipeDir = null) {
     state.ui.activeView = view;
     saveState();
+
     const isTasks = view === 'tasks';
+    els.tasksView.classList.remove('anim-slide-left', 'anim-slide-right');
+    els.calendarView.classList.remove('anim-slide-left', 'anim-slide-right');
+
     els.tasksView.classList.toggle('active', isTasks);
     els.calendarView.classList.toggle('active', !isTasks);
     els.tabTasks.classList.toggle('active', isTasks);
     els.tabCalendar.classList.toggle('active', !isTasks);
     els.tabTasks.setAttribute('aria-selected', String(isTasks));
     els.tabCalendar.setAttribute('aria-selected', String(!isTasks));
-    els.mobileMenuBtn.style.visibility = isTasks ? 'visible' : 'hidden';
+
+    if (swipeDir === 'left' && !isTasks) {
+      void els.calendarView.offsetWidth;
+      els.calendarView.classList.add('anim-slide-right');
+    } else if (swipeDir === 'right' && isTasks) {
+      void els.tasksView.offsetWidth;
+      els.tasksView.classList.add('anim-slide-left');
+    }
 
     if (!isTasks) {
       applyBottomSheetHeight(false);
@@ -464,45 +469,97 @@
     }
   }
 
-  function openSidebar() {
-    els.sidebar.classList.add('open');
-    els.sidebarBackdrop.classList.remove('hidden');
-  }
+  function initViewSwipe() {
+    let startX = 0;
+    let startY = 0;
+    let startTime = 0;
+    let tracking = false;
 
-  function closeSidebar() {
-    els.sidebar.classList.remove('open');
-    els.sidebarBackdrop.classList.add('hidden');
+    els.mainSwipeArea.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
+      if (drag.active || drag.pending || isSheetResizing) return;
+
+      const t = e.target;
+      if (
+        t.closest('.no-swipe') ||
+        t.closest('[data-drag-grip]') ||
+        t.closest('.modal-overlay:not(.hidden)') ||
+        t.closest('input, textarea, select')
+      ) {
+        tracking = false;
+        return;
+      }
+
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      startTime = Date.now();
+      tracking = true;
+    }, { passive: true });
+
+    els.mainSwipeArea.addEventListener('touchmove', () => {
+      if (drag.active || isSheetResizing) {
+        tracking = false;
+      }
+    }, { passive: true });
+
+    els.mainSwipeArea.addEventListener('touchend', (e) => {
+      if (!tracking || drag.active || isSheetResizing) {
+        tracking = false;
+        return;
+      }
+      tracking = false;
+
+      const touch = e.changedTouches && e.changedTouches[0];
+      if (!touch) return;
+
+      const dx = touch.clientX - startX;
+      const dy = touch.clientY - startY;
+      const dt = Date.now() - startTime;
+
+      // Klare horizontale Wischbewegung
+      if (dt < 650 && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+        if (dx < 0 && state.ui.activeView === 'tasks') {
+          setActiveView('calendar', 'left');
+        } else if (dx > 0 && state.ui.activeView === 'calendar') {
+          setActiveView('tasks', 'right');
+        }
+      }
+    }, { passive: true });
   }
 
   // =========================================================================
-  // Render: Sidebar & Tasks View
+  // Render: Desktop Sidebar + Direkte Haupt-/Unterlisten-Auswahl oben
   // =========================================================================
 
-  function renderSidebar() {
+  function renderListsNavigation() {
     const today = getLocalDateStr();
     const openTasks = state.tasks.filter((t) => !t.completed);
+    const filter = state.ui.taskFilter;
 
-    els.countMyDay.textContent = openTasks.filter((t) => isTaskInMyDayForDate(t, today)).length;
-    els.countPlanned.textContent = openTasks.filter((t) => Boolean(t.dueDate)).length;
-    els.countAll.textContent = openTasks.length;
+    const myDayCount = openTasks.filter((t) => isTaskInMyDayForDate(t, today)).length;
+    const plannedCount = openTasks.filter((t) => Boolean(t.dueDate)).length;
+    const allCount = openTasks.length;
 
-    // Highlight smart lists
+    // 1. Desktop Sidebar aktualisieren
+    els.countMyDay.textContent = myDayCount;
+    els.countPlanned.textContent = plannedCount;
+    els.countAll.textContent = allCount;
+
     document.querySelectorAll('.smart-lists .nav-item').forEach((btn) => {
       const type = btn.getAttribute('data-filter-type');
-      btn.classList.toggle('active', state.ui.taskFilter.type === type);
+      btn.classList.toggle('active', filter.type === type);
     });
 
-    // Build Main Lists + Sublists tree
-    const treeHtml = state.lists.map((list) => {
+    els.mainListsTree.innerHTML = state.lists.map((list) => {
       const mainCount = openTasks.filter((t) => t.listId === list.id).length;
-      const isMainActive = state.ui.taskFilter.type === 'main' && state.ui.taskFilter.listId === list.id;
+      const isMainActive = filter.type === 'main' && filter.listId === list.id;
 
       const sublistsHtml = (list.sublists || []).map((sub) => {
         const subCount = openTasks.filter((t) => t.listId === list.id && t.sublistId === sub.id).length;
         const isSubActive =
-          state.ui.taskFilter.type === 'sub' &&
-          state.ui.taskFilter.listId === list.id &&
-          state.ui.taskFilter.sublistId === sub.id;
+          filter.type === 'sub' &&
+          filter.listId === list.id &&
+          filter.sublistId === sub.id;
 
         return `
           <div class="list-row">
@@ -537,41 +594,81 @@
       `;
     }).join('');
 
-    els.mainListsTree.innerHTML = treeHtml;
-
-    // Mobile quick chips
-    const chips = [
-      { key: 'myday', label: '☀️ Mein Tag', active: state.ui.taskFilter.type === 'myday' },
-      { key: 'planned', label: '📅 Geplant', active: state.ui.taskFilter.type === 'planned' },
-      { key: 'all', label: '📋 Alle', active: state.ui.taskFilter.type === 'all' }
+    // 2. Direkte Hauptlisten-Leiste oben (Zeile 1)
+    const activeMainId = (filter.type === 'main' || filter.type === 'sub') ? filter.listId : null;
+    const topChips = [
+      { key: 'myday', label: '☀️ Mein Tag', count: myDayCount, active: filter.type === 'myday' },
+      { key: 'planned', label: '📅 Geplant', count: plannedCount, active: filter.type === 'planned' },
+      { key: 'all', label: '📋 Alle', count: allCount, active: filter.type === 'all' }
     ];
+
     state.lists.forEach((l) => {
-      chips.push({
+      const cnt = openTasks.filter((t) => t.listId === l.id).length;
+      topChips.push({
         key: `main:${l.id}`,
         label: l.name,
         color: l.color,
-        active: state.ui.taskFilter.type === 'main' && state.ui.taskFilter.listId === l.id
+        count: cnt,
+        active: activeMainId === l.id
       });
     });
 
-    els.mobileQuickChips.innerHTML = chips.map((c) => `
-      <button class="quick-chip ${c.active ? 'active' : ''}" data-chip-key="${c.key}">
-        ${c.color ? `<span class="origin-dot" style="background:${c.color}"></span>` : ''}
-        ${escapeHtml(c.label)}
-      </button>
-    `).join('');
+    els.topMainListsBar.innerHTML =
+      topChips.map((c) => `
+        <button type="button" class="list-chip ${c.active ? 'active' : ''}" data-top-key="${c.key}">
+          ${c.color ? `<span class="origin-dot" style="background:${c.color}"></span>` : ''}
+          <span>${escapeHtml(c.label)}</span>
+          <span class="chip-count">${c.count}</span>
+        </button>
+      `).join('') +
+      `<button type="button" class="list-chip list-chip-add" data-top-action="add-main">+ Liste</button>`;
+
+    // 3. Direkte Unterlisten-Leiste oben (Zeile 2 — erscheint bei jeder gewählten Haupt- oder Unterliste)
+    if (activeMainId) {
+      const activeMain = getListById(activeMainId);
+      if (activeMain) {
+        const allMainCount = openTasks.filter((t) => t.listId === activeMain.id).length;
+        const isAllMainActive = filter.type === 'main';
+        const subItemsHtml = (activeMain.sublists || []).map((sub) => {
+          const subCount = openTasks.filter((t) => t.listId === activeMain.id && t.sublistId === sub.id).length;
+          const isSubActive = filter.type === 'sub' && filter.sublistId === sub.id;
+          return `
+            <button type="button" class="sublist-chip ${isSubActive ? 'active' : ''}"
+                    data-top-sub="${activeMain.id}|${sub.id}">
+              <span>↳ ${escapeHtml(sub.name)}</span>
+              <span class="chip-count">${subCount}</span>
+            </button>
+          `;
+        }).join('');
+
+        els.topSublistsBar.innerHTML = `
+          <button type="button" class="sublist-chip ${isAllMainActive ? 'active' : ''}"
+                  data-top-key="main:${activeMain.id}">
+            <span>Alle in ${escapeHtml(activeMain.name)}</span>
+            <span class="chip-count">${allMainCount}</span>
+          </button>
+          ${subItemsHtml}
+          <button type="button" class="sublist-chip sublist-chip-add" data-top-add-sub="${activeMain.id}">+ Unterliste</button>
+        `;
+        els.topSublistsWrapper.classList.remove('hidden');
+      } else {
+        els.topSublistsWrapper.classList.add('hidden');
+      }
+    } else {
+      els.topSublistsWrapper.classList.add('hidden');
+    }
   }
 
   function renderTasksView() {
-    renderSidebar();
+    renderListsNavigation();
 
     const filter = state.ui.taskFilter;
     const today = getLocalDateStr();
     els.showCompletedToggle.checked = Boolean(state.ui.showCompleted);
 
-    // Header Title & Subtitle
     let title = 'Mein Tag';
     let subtitle = formatFullDateDE(today) + ' · Aufgaben mit heutigem Fälligkeitsdatum erscheinen automatisch';
+    let canEditList = false;
 
     if (filter.type === 'planned') {
       title = 'Geplant';
@@ -584,19 +681,22 @@
       title = list ? list.name : 'Liste';
       const subCount = list && list.sublists ? list.sublists.length : 0;
       subtitle = subCount > 0
-        ? `Zeigt alle Aufgaben dieser Hauptliste inklusive ${subCount} Unterliste${subCount === 1 ? '' : 'n'}`
+        ? `Alle Aufgaben dieser Hauptliste inkl. ${subCount} Unterliste${subCount === 1 ? '' : 'n'}`
         : 'Hauptliste';
+      canEditList = Boolean(list);
     } else if (filter.type === 'sub') {
       const list = getListById(filter.listId);
       const sub = getSublistInfo(filter.listId, filter.sublistId);
       title = sub ? sub.name : 'Unterliste';
       subtitle = list ? `Unterliste von ${list.name}` : 'Unterliste';
+      canEditList = Boolean(sub);
     }
 
     els.activeListTitle.textContent = title;
     els.activeListSubtitle.textContent = subtitle;
+    els.editActiveListBtn.classList.toggle('hidden', !canEditList);
 
-    // Optional sublist picker ONLY when viewing a Hauptliste that has sublists
+    // Unterlisten-Auswahl beim Hinzufügen, wenn eine Hauptliste aktiv ist
     if (filter.type === 'main') {
       const list = getListById(filter.listId);
       if (list && list.sublists && list.sublists.length > 0) {
@@ -611,7 +711,6 @@
       els.quickAddSublistSelect.classList.add('hidden');
     }
 
-    // Render Tasks
     const tasks = getTasksForFilter(filter, state.ui.showCompleted);
     if (!tasks.length) {
       els.tasksListContainer.innerHTML = `
@@ -628,13 +727,12 @@
       const sub = getSublistInfo(task.listId, task.sublistId);
       const metaBadges = [];
 
-      // REQUIREMENT: When Hauptliste is selected, show small label for which Unterliste each task belongs to!
+      // Bei ausgewählter Hauptliste: kleiner Schriftzug der Unterliste
       if (filter.type === 'main') {
         if (sub) {
           metaBadges.push(`<span class="sublist-label">↳ ${escapeHtml(sub.name)}</span>`);
         }
       } else if (filter.type !== 'sub') {
-        // In Mein Tag / Geplant / Alle: show origin Hauptliste (+ Unterliste if present)
         if (list) {
           const originText = sub ? `${list.name} › ${sub.name}` : list.name;
           metaBadges.push(`
@@ -675,14 +773,13 @@
   }
 
   // =========================================================================
-  // Render: Calendar View (Collapsible Month + Day Tasks + Timeline + Bottom Sheet)
+  // Render: Calendar View (Monatsansicht, Tagesleiste, Stundenplan, Bottom Sheet)
   // =========================================================================
 
   function renderCalendar() {
     const selDate = state.ui.selectedCalDate;
     els.calSelectedDateLabel.textContent = formatFullDateDE(selDate);
 
-    // Collapsible Month Drawer state
     const isMonthOpen = Boolean(state.ui.calMonthOpen);
     els.calMonthDrawer.classList.toggle('open', isMonthOpen);
     els.calMonthDrawer.setAttribute('aria-hidden', String(!isMonthOpen));
@@ -702,7 +799,6 @@
     const today = getLocalDateStr();
     const selDate = state.ui.selectedCalDate;
 
-    // Count tasks per date for indicator dots
     const dateTaskCounts = new Map();
     state.tasks.forEach((t) => {
       if (t.completed) return;
@@ -713,7 +809,6 @@
     });
 
     const firstDay = new Date(year, month, 1, 12, 0, 0);
-    // Monday = 0 ... Sunday = 6
     const startWeekday = (firstDay.getDay() + 6) % 7;
     const daysInMonth = new Date(year, month + 1, 0).getDate();
     const totalCells = Math.ceil((startWeekday + daysInMonth) / 7) * 7;
@@ -759,7 +854,7 @@
     if (!dayTasks.length) {
       els.calDayTasksStrip.innerHTML = `
         <div class="day-strip-header"><span>${escapeHtml(label)}</span></div>
-        <div class="day-strip-empty">Noch keine Aufgaben für diesen Tag — ziehe eine Aufgabe unten auf den Stundenplan oder auf einen Monatstag.</div>
+        <div class="day-strip-empty">Noch keine Aufgaben für diesen Tag — ziehe eine Aufgabe auf den Stundenplan oder auf einen Monatstag.</div>
       `;
       return;
     }
@@ -773,10 +868,10 @@
         <div class="day-strip-pill draggable-task ${task.completed ? 'completed' : ''}"
              style="border-left-color:${borderColor}"
              data-task-id="${task.id}">
-          <span class="drag-grip" data-drag-grip="${task.id}" title="Ziehen">⋮⋮</span>
           <span>${escapeHtml(task.title)}</span>
           ${sub ? `<span class="pill-sub">↳ ${escapeHtml(sub.name)}</span>` : ''}
           ${hasTime ? `<span class="time-chip">⏱ ${minutesToTimeStr(task.startMinutes)}</span>` : ''}
+          <span class="drag-grip drag-grip-compact" data-drag-grip="${task.id}" title="Ziehen">⋮⋮</span>
         </div>
       `;
     }).join('');
@@ -807,7 +902,6 @@
       }
     }
 
-    // Timebox blocks for this date
     const scheduled = state.tasks.filter(
       (t) => t.scheduledDate === selDate && t.startMinutes !== null
     );
@@ -821,7 +915,7 @@
       const color = list ? list.color : '#4f46e5';
       const dur = task.duration || 30;
       const top = Math.max(0, (task.startMinutes - startBaseMins) * pxPerMin);
-      const height = Math.max(24, dur * pxPerMin - 2);
+      const height = Math.max(28, dur * pxPerMin - 2);
       const timeRange = `${minutesToTimeStr(task.startMinutes)}–${minutesToTimeStr(task.startMinutes + dur)}`;
 
       return `
@@ -829,16 +923,15 @@
              data-task-id="${task.id}"
              style="top:${top}px; height:${height}px; border-left-color:${color};">
           <div class="tb-row">
-            <span class="drag-grip" data-drag-grip="${task.id}" title="Verschieben">⋮⋮</span>
             <span class="tb-title">${escapeHtml(task.title)}</span>
             <span class="tb-time">${timeRange}</span>
+            <span class="drag-grip drag-grip-compact" data-drag-grip="${task.id}" title="Verschieben">⋮⋮</span>
           </div>
-          ${sub && height >= 42 ? `<div class="tb-sub">↳ ${escapeHtml(sub.name)}</div>` : ''}
+          ${sub && height >= 44 ? `<div class="tb-sub">↳ ${escapeHtml(sub.name)}</div>` : ''}
         </div>
       `;
     }).join('');
 
-    // Current time red line
     let nowLineHtml = '';
     if (selDate === today) {
       const now = new Date();
@@ -867,8 +960,9 @@
   function renderBottomSheet() {
     const sf = state.ui.calSheetFilter;
     const today = getLocalDateStr();
+    const activeMainId = (sf.type === 'main' || sf.type === 'sub') ? sf.listId : null;
 
-    // Filter pills: Mein Tag, Alle, + every Hauptliste
+    // Zeile 1: Hauptfilter
     const pills = [
       { type: 'myday', listId: null, label: '☀️ Mein Tag' },
       { type: 'all', listId: null, label: '📋 Alle' }
@@ -878,7 +972,7 @@
     });
 
     els.sheetFilterBar.innerHTML = pills.map((p) => {
-      const active = sf.type === p.type && (p.type !== 'main' || sf.listId === p.listId);
+      const active = p.type === 'main' ? activeMainId === p.listId : sf.type === p.type;
       return `
         <button type="button" class="sheet-filter-pill ${active ? 'active' : ''}"
                 data-sheet-filter="${p.type}|${p.listId || ''}">
@@ -888,9 +982,23 @@
       `;
     }).join('');
 
-    // Filtered tasks (open tasks)
+    // Zeile 2: Unterlisten-Filter im Bottom Sheet, falls Hauptliste mit Unterlisten aktiv
+    const activeMainList = activeMainId ? getListById(activeMainId) : null;
+    if (activeMainList && activeMainList.sublists && activeMainList.sublists.length > 0) {
+      els.sheetSubfilterBar.classList.remove('hidden');
+      els.sheetSubfilterBar.innerHTML =
+        `<button type="button" class="sheet-subfilter-pill ${sf.type === 'main' ? 'active' : ''}"
+                 data-sheet-sub="${activeMainList.id}|">Alle</button>` +
+        activeMainList.sublists.map((sub) => `
+          <button type="button" class="sheet-subfilter-pill ${sf.type === 'sub' && sf.sublistId === sub.id ? 'active' : ''}"
+                  data-sheet-sub="${activeMainList.id}|${sub.id}">↳ ${escapeHtml(sub.name)}</button>
+        `).join('');
+    } else {
+      els.sheetSubfilterBar.classList.add('hidden');
+    }
+
     const tasks = getTasksForFilter(
-      { type: sf.type, listId: sf.listId, sublistId: null },
+      { type: sf.type, listId: sf.listId, sublistId: sf.sublistId || null },
       false
     );
     els.sheetTaskCount.textContent = tasks.length;
@@ -905,10 +1013,9 @@
       const sub = getSublistInfo(task.listId, task.sublistId);
       const badges = [];
 
-      // When a Hauptliste is selected in the bottom sheet, show small Unterliste label
       if (sf.type === 'main') {
         if (sub) badges.push(`<span class="sublist-label">↳ ${escapeHtml(sub.name)}</span>`);
-      } else if (list) {
+      } else if (sf.type !== 'sub' && list) {
         const originText = sub ? `${list.name} › ${sub.name}` : list.name;
         badges.push(`
           <span class="list-origin-label">
@@ -929,18 +1036,18 @@
 
       return `
         <div class="sheet-task-item draggable-task" data-task-id="${task.id}">
-          <span class="drag-grip" data-drag-grip="${task.id}" title="Auf Monatstag oder Stundenplan ziehen">⋮⋮</span>
           <div class="task-content">
             <div class="task-title">${escapeHtml(task.title)}</div>
             ${badges.length ? `<div class="task-meta">${badges.join('')}</div>` : ''}
           </div>
+          <span class="drag-grip" data-drag-grip="${task.id}" title="Ziehen auf Monatstag oder Stundenplan">⋮⋮</span>
         </div>
       `;
     }).join('');
   }
 
   // =========================================================================
-  // Touch-Resizable & Collapsible Bottom Sheet (Calendar View)
+  // Touch-Resizable & Collapsible Bottom Sheet
   // =========================================================================
 
   const SHEET_MIN_HEIGHT = 54;
@@ -968,21 +1075,19 @@
     }
 
     if (!animate) {
-      // Force layout flush then re-enable transition
       void els.calBottomSheet.offsetHeight;
       els.calBottomSheet.classList.remove('is-resizing');
     }
   }
 
   function initBottomSheetResize() {
-    let resizing = false;
     let startY = 0;
     let startHeight = 0;
     let moved = false;
     let activePointerId = null;
 
     function onStart(clientY, pointerId) {
-      resizing = true;
+      isSheetResizing = true;
       moved = false;
       startY = clientY;
       startHeight = els.calBottomSheet.getBoundingClientRect().height;
@@ -991,8 +1096,8 @@
     }
 
     function onMove(clientY) {
-      if (!resizing) return;
-      const dy = startY - clientY; // Dragging up -> positive dy -> taller sheet
+      if (!isSheetResizing) return;
+      const dy = startY - clientY;
       if (Math.abs(dy) > 4) moved = true;
       const maxH = getSheetMaxHeight();
       const nextH = Math.max(SHEET_MIN_HEIGHT, Math.min(maxH, startHeight + dy));
@@ -1001,13 +1106,12 @@
     }
 
     function onEnd() {
-      if (!resizing) return;
-      resizing = false;
+      if (!isSheetResizing) return;
+      isSheetResizing = false;
       els.calBottomSheet.classList.remove('is-resizing');
 
       const finalH = els.calBottomSheet.getBoundingClientRect().height;
       if (!moved) {
-        // Simple tap on collapsed handle bar opens it smoothly
         if (state.ui.sheetCollapsed) {
           state.ui.sheetCollapsed = false;
           applyBottomSheetHeight(true);
@@ -1026,40 +1130,30 @@
       saveState();
     }
 
-    // Pointer Events (works smoothly for both touch and mouse)
     els.sheetHandleBar.addEventListener('pointerdown', (e) => {
       if (e.target.closest('#sheetToggleBtn')) return;
       e.preventDefault();
-      try {
-        els.sheetHandleBar.setPointerCapture(e.pointerId);
-      } catch (_) {}
+      try { els.sheetHandleBar.setPointerCapture(e.pointerId); } catch (_) {}
       onStart(e.clientY, e.pointerId);
     });
 
     els.sheetHandleBar.addEventListener('pointermove', (e) => {
-      if (!resizing || (activePointerId !== null && e.pointerId !== activePointerId)) return;
+      if (!isSheetResizing || (activePointerId !== null && e.pointerId !== activePointerId)) return;
       e.preventDefault();
       onMove(e.clientY);
     });
 
     els.sheetHandleBar.addEventListener('pointerup', (e) => {
-      if (!resizing) return;
-      try {
-        els.sheetHandleBar.releasePointerCapture(e.pointerId);
-      } catch (_) {}
+      if (!isSheetResizing) return;
+      try { els.sheetHandleBar.releasePointerCapture(e.pointerId); } catch (_) {}
       onEnd();
     });
 
-    els.sheetHandleBar.addEventListener('pointercancel', () => {
-      onEnd();
-    });
-
-    // Extra iOS/Mobile Safari safeguard against page scroll while dragging handle
+    els.sheetHandleBar.addEventListener('pointercancel', onEnd);
     els.sheetHandleBar.addEventListener('touchmove', (e) => {
-      if (resizing) e.preventDefault();
+      if (isSheetResizing) e.preventDefault();
     }, { passive: false });
 
-    // Collapse / Expand Button
     els.sheetToggleBtn.addEventListener('click', (e) => {
       e.stopPropagation();
       state.ui.sheetCollapsed = !state.ui.sheetCollapsed;
@@ -1071,20 +1165,19 @@
     });
 
     window.addEventListener('resize', () => {
-      if (state.ui.activeView === 'calendar') {
-        applyBottomSheetHeight(false);
-      }
+      if (state.ui.activeView === 'calendar') applyBottomSheetHeight(false);
     });
   }
 
   // =========================================================================
-  // Unified Touch + Mouse Drag & Drop Engine (Month Days + Timeline Slots)
+  // Drag & Drop Engine (Rechter großer Griff + gesamte Aufgabenkarte!)
   // =========================================================================
 
   const drag = {
     pending: false,
     active: false,
     taskId: null,
+    sourceEl: null,
     startX: 0,
     startY: 0,
     currentX: 0,
@@ -1118,7 +1211,8 @@
     drag.active = true;
     drag.taskId = taskId;
     drag.suppressNextClick = true;
-    if (navigator.vibrate) navigator.vibrate(18);
+    if (drag.sourceEl) drag.sourceEl.classList.add('is-dragging-source');
+    if (navigator.vibrate) navigator.vibrate(15);
 
     els.dragGhost.innerHTML = `
       <div class="drag-ghost-title">${escapeHtml(task.title)}</div>
@@ -1151,13 +1245,12 @@
       drag.hoveredSlot = null;
     }
 
-    // Auto-open collapsed month drawer if hovering over the date/month bar while dragging!
     if (monthToggleEl && !state.ui.calMonthOpen) {
       if (!drag.monthOpenHoverTimer) {
         drag.monthOpenHoverTimer = setTimeout(() => {
           state.ui.calMonthOpen = true;
           renderCalendar();
-        }, 320);
+        }, 280);
       }
       if (targetLabelEl) targetLabelEl.textContent = 'Monatsansicht wird geöffnet…';
       return;
@@ -1199,7 +1292,13 @@
 
   function finishTaskDrag() {
     clearTimeout(drag.holdTimer);
+    drag.holdTimer = null;
     cancelAnimationFrame(drag.autoScrollRaf);
+
+    if (drag.sourceEl) {
+      drag.sourceEl.classList.remove('is-dragging-source');
+      drag.sourceEl = null;
+    }
 
     if (drag.active && drag.taskId) {
       const task = state.tasks.find((t) => t.id === drag.taskId);
@@ -1207,13 +1306,12 @@
         if (drag.hoveredMonthCell) {
           const targetDate = drag.hoveredMonthCell.getAttribute('data-month-date');
           task.dueDate = targetDate;
-          // If it already had a timebox on another day, move it to this date too
           if (task.scheduledDate && task.scheduledDate !== targetDate) {
             task.scheduledDate = targetDate;
           }
           saveState();
           renderCalendar();
-          showToast(`„${task.title}“ auf ${formatShortDateDE(targetDate)} geplant (Mein Tag & Kalender)`);
+          showToast(`„${task.title}“ auf ${formatShortDateDE(targetDate)} geplant`);
         } else if (drag.hoveredSlot) {
           const slotMins = Number(drag.hoveredSlot.getAttribute('data-slot-minutes'));
           task.scheduledDate = state.ui.selectedCalDate;
@@ -1249,19 +1347,20 @@
       drag.startX = e.clientX;
       drag.startY = e.clientY;
       drag.taskId = taskId;
+      drag.sourceEl = draggable;
+      clearTimeout(drag.holdTimer);
 
-      if (grip) {
-        // Immediate drag mode when grabbing the grip handle!
-        e.preventDefault();
+      if (grip || e.pointerType === 'mouse') {
+        // Rechter Griff (Touch & Maus) ODER gesamte Karte per Maus -> sofortiges Ziehen!
+        if (grip) e.preventDefault();
         drag.pending = true;
-        clearTimeout(drag.holdTimer);
       } else {
-        // Long-press drag mode anywhere on the task card (lets quick scroll & tap work cleanly)
+        // Gesamte Aufgabenkarte per Touch -> sehr kurzes Halten (160ms) hebt die Karte an,
+        // schnelles Scrollen und normales Tippen funktionieren weiter einwandfrei.
         drag.pending = false;
-        clearTimeout(drag.holdTimer);
         drag.holdTimer = setTimeout(() => {
           startTaskDrag(taskId, drag.startX, drag.startY);
-        }, 280);
+        }, 160);
       }
     });
 
@@ -1272,32 +1371,23 @@
         return;
       }
 
-      const dx = e.clientX - drag.startX;
-      const dy = e.clientY - drag.startY;
-      const dist = Math.hypot(dx, dy);
-
-      if (drag.pending && dist > 4) {
+      const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
+      if (drag.pending && dist > 5) {
         startTaskDrag(drag.taskId, e.clientX, e.clientY);
-      } else if (drag.holdTimer && dist > 8) {
-        // User is scrolling — cancel long-press drag
+      } else if (drag.holdTimer && dist > 10) {
         clearTimeout(drag.holdTimer);
         drag.holdTimer = null;
       }
     });
 
     window.addEventListener('pointerup', () => {
-      if (drag.active || drag.pending || drag.holdTimer) {
-        finishTaskDrag();
-      }
+      if (drag.active || drag.pending || drag.holdTimer) finishTaskDrag();
     });
 
     window.addEventListener('pointercancel', () => {
-      if (drag.active || drag.pending || drag.holdTimer) {
-        finishTaskDrag();
-      }
+      if (drag.active || drag.pending || drag.holdTimer) finishTaskDrag();
     });
 
-    // Block mobile scroll while actively dragging a task
     window.addEventListener('touchmove', (e) => {
       if (drag.active) e.preventDefault();
     }, { passive: false });
@@ -1317,10 +1407,8 @@
     els.editTaskDueDate.value = task.dueDate || '';
     els.editTaskDuration.value = String(task.duration || 30);
     els.editTaskStartTime.value = task.startMinutes !== null ? minutesToTimeStr(task.startMinutes) : '';
-
     els.clearTimeboxWrap.classList.toggle('hidden', task.startMinutes === null);
 
-    // Build List / Sublist select options
     let optionsHtml = '';
     state.lists.forEach((list) => {
       optionsHtml += `<option value="${list.id}|">${escapeHtml(list.name)} (Hauptliste)</option>`;
@@ -1337,8 +1425,7 @@
 
   function syncMyDayCheckboxUI(task) {
     const today = getLocalDateStr();
-    const dueVal = els.editTaskDueDate.value;
-    const isAutoToday = dueVal === today;
+    const isAutoToday = els.editTaskDueDate.value === today;
     els.autoMyDayNote.classList.toggle('hidden', !isAutoToday);
     if (isAutoToday) {
       els.editTaskMyDay.checked = true;
@@ -1414,23 +1501,16 @@
   // =========================================================================
 
   function bindEvents() {
-    // View tabs
     els.tabTasks.addEventListener('click', () => setActiveView('tasks'));
     els.tabCalendar.addEventListener('click', () => setActiveView('calendar'));
 
-    // Mobile sidebar drawer
-    els.mobileMenuBtn.addEventListener('click', openSidebar);
-    els.closeSidebarBtn.addEventListener('click', closeSidebar);
-    els.sidebarBackdrop.addEventListener('click', closeSidebar);
-
-    // Theme toggle
     els.themeToggleBtn.addEventListener('click', () => {
       state.ui.theme = state.ui.theme === 'dark' ? 'light' : 'dark';
       saveState();
       applyTheme();
     });
 
-    // Smart lists selection
+    // Desktop Sidebar Smart-Listen
     document.querySelectorAll('.smart-lists .nav-item').forEach((btn) => {
       btn.addEventListener('click', () => {
         state.ui.taskFilter = {
@@ -1439,16 +1519,21 @@
           sublistId: null
         };
         saveState();
-        closeSidebar();
         renderTasksView();
       });
     });
 
-    // Mobile quick chips
-    els.mobileQuickChips.addEventListener('click', (e) => {
-      const chip = e.target.closest('[data-chip-key]');
+    // Direkte Hauptlisten-Leiste oben
+    els.topMainListsBar.addEventListener('click', (e) => {
+      const addBtn = e.target.closest('[data-top-action="add-main"]');
+      if (addBtn) {
+        openListModal({ mode: 'add-main' });
+        return;
+      }
+
+      const chip = e.target.closest('[data-top-key]');
       if (!chip) return;
-      const key = chip.getAttribute('data-chip-key');
+      const key = chip.getAttribute('data-top-key');
       if (key.startsWith('main:')) {
         state.ui.taskFilter = { type: 'main', listId: key.slice(5), sublistId: null };
       } else {
@@ -1458,7 +1543,43 @@
       renderTasksView();
     });
 
-    // Sidebar tree clicks (select main/sub, add sub, edit main/sub)
+    // Direkte Unterlisten-Leiste oben
+    els.topSublistsBar.addEventListener('click', (e) => {
+      const addSubBtn = e.target.closest('[data-top-add-sub]');
+      if (addSubBtn) {
+        openListModal({ mode: 'add-sub', parentId: addSubBtn.getAttribute('data-top-add-sub') });
+        return;
+      }
+
+      const mainChip = e.target.closest('[data-top-key]');
+      if (mainChip) {
+        const key = mainChip.getAttribute('data-top-key');
+        state.ui.taskFilter = { type: 'main', listId: key.slice(5), sublistId: null };
+        saveState();
+        renderTasksView();
+        return;
+      }
+
+      const subChip = e.target.closest('[data-top-sub]');
+      if (subChip) {
+        const [listId, sublistId] = subChip.getAttribute('data-top-sub').split('|');
+        state.ui.taskFilter = { type: 'sub', listId, sublistId };
+        saveState();
+        renderTasksView();
+      }
+    });
+
+    // Aktive Haupt- oder Unterliste über Stift-Button bearbeiten
+    els.editActiveListBtn.addEventListener('click', () => {
+      const f = state.ui.taskFilter;
+      if (f.type === 'main' && f.listId) {
+        openListModal({ mode: 'edit-main', listId: f.listId });
+      } else if (f.type === 'sub' && f.listId && f.sublistId) {
+        openListModal({ mode: 'edit-sub', parentId: f.listId, listId: f.sublistId });
+      }
+    });
+
+    // Desktop Sidebar Baum
     els.mainListsTree.addEventListener('click', (e) => {
       const addSubBtn = e.target.closest('[data-add-sub]');
       if (addSubBtn) {
@@ -1484,13 +1605,8 @@
 
       const selectMainBtn = e.target.closest('[data-select-main]');
       if (selectMainBtn) {
-        state.ui.taskFilter = {
-          type: 'main',
-          listId: selectMainBtn.getAttribute('data-select-main'),
-          sublistId: null
-        };
+        state.ui.taskFilter = { type: 'main', listId: selectMainBtn.getAttribute('data-select-main'), sublistId: null };
         saveState();
-        closeSidebar();
         renderTasksView();
         return;
       }
@@ -1500,24 +1616,19 @@
         const [listId, sublistId] = selectSubBtn.getAttribute('data-select-sub').split('|');
         state.ui.taskFilter = { type: 'sub', listId, sublistId };
         saveState();
-        closeSidebar();
         renderTasksView();
       }
     });
 
-    // Add Main List
-    els.addMainListBtn.addEventListener('click', () => {
-      openListModal({ mode: 'add-main' });
-    });
+    els.addMainListBtn.addEventListener('click', () => openListModal({ mode: 'add-main' }));
 
-    // Show completed toggle
     els.showCompletedToggle.addEventListener('change', () => {
       state.ui.showCompleted = els.showCompletedToggle.checked;
       saveState();
       renderTasksView();
     });
 
-    // Quick-Add Task (Clean creation: NO dueDate asked here — set on click!)
+    // Aufgabe schnell hinzufügen (ohne Datum)
     els.quickAddForm.addEventListener('submit', (e) => {
       e.preventDefault();
       const title = els.quickAddInput.value.trim();
@@ -1561,7 +1672,7 @@
       renderTasksView();
     });
 
-    // Tasks List clicks (toggle check or open detail modal)
+    // Aufgabenliste Klicks
     els.tasksListContainer.addEventListener('click', (e) => {
       const checkBtn = e.target.closest('[data-toggle-check]');
       if (checkBtn) {
@@ -1577,12 +1688,10 @@
       }
 
       const card = e.target.closest('.task-card[data-task-id]');
-      if (card) {
-        openTaskModal(card.getAttribute('data-task-id'));
-      }
+      if (card) openTaskModal(card.getAttribute('data-task-id'));
     });
 
-    // Calendar Navigation
+    // Kalender Navigation
     els.calPrevDayBtn.addEventListener('click', () => {
       state.ui.selectedCalDate = addDays(state.ui.selectedCalDate, -1);
       const d = parseLocalDate(state.ui.selectedCalDate);
@@ -1609,7 +1718,6 @@
       scrollTimelineToDefault();
     });
 
-    // Collapsible Month Drawer toggle
     els.calMonthToggleBtn.addEventListener('click', () => {
       state.ui.calMonthOpen = !state.ui.calMonthOpen;
       saveState();
@@ -1634,7 +1742,6 @@
       renderMonthGrid();
     });
 
-    // Month day click -> switch calendar to that date
     els.monthGrid.addEventListener('click', (e) => {
       const cell = e.target.closest('.month-day-cell[data-month-date]');
       if (!cell) return;
@@ -1646,28 +1753,37 @@
       renderCalendar();
     });
 
-    // Calendar Day Strip, Timeline Blocks & Bottom Sheet Task clicks -> open Task Modal
     els.calendarView.addEventListener('click', (e) => {
       if (drag.suppressNextClick) return;
       if (e.target.closest('[data-drag-grip]')) return;
-
       const taskEl = e.target.closest('.draggable-task[data-task-id]');
-      if (taskEl) {
-        openTaskModal(taskEl.getAttribute('data-task-id'));
-      }
+      if (taskEl) openTaskModal(taskEl.getAttribute('data-task-id'));
     });
 
-    // Bottom Sheet Filter Bar
+    // Bottom Sheet Filter (Hauptlisten & Unterlisten)
     els.sheetFilterBar.addEventListener('click', (e) => {
       const pill = e.target.closest('[data-sheet-filter]');
       if (!pill) return;
       const [type, listId] = pill.getAttribute('data-sheet-filter').split('|');
-      state.ui.calSheetFilter = { type, listId: listId || null };
+      state.ui.calSheetFilter = { type, listId: listId || null, sublistId: null };
       saveState();
       renderBottomSheet();
     });
 
-    // Task Detail Modal events
+    els.sheetSubfilterBar.addEventListener('click', (e) => {
+      const pill = e.target.closest('[data-sheet-sub]');
+      if (!pill) return;
+      const [listId, sublistId] = pill.getAttribute('data-sheet-sub').split('|');
+      if (sublistId) {
+        state.ui.calSheetFilter = { type: 'sub', listId, sublistId };
+      } else {
+        state.ui.calSheetFilter = { type: 'main', listId, sublistId: null };
+      }
+      saveState();
+      renderBottomSheet();
+    });
+
+    // Task Detail Modal
     els.closeTaskModalBtn.addEventListener('click', closeTaskModal);
     els.cancelTaskModalBtn.addEventListener('click', closeTaskModal);
     els.taskModal.addEventListener('click', (e) => {
@@ -1744,7 +1860,7 @@
       showToast('Aufgabe gelöscht');
     });
 
-    // List / Sublist Modal events
+    // List Modal
     els.closeListModalBtn.addEventListener('click', closeListModal);
     els.cancelListModalBtn.addEventListener('click', closeListModal);
     els.listModal.addEventListener('click', (e) => {
@@ -1783,12 +1899,9 @@
           list.color = selectedListColor;
         }
       } else {
-        state.lists.push({
-          id: uid(),
-          name,
-          color: selectedListColor,
-          sublists: []
-        });
+        const newId = uid();
+        state.lists.push({ id: newId, name, color: selectedListColor, sublists: [] });
+        state.ui.taskFilter = { type: 'main', listId: newId, sublistId: null };
       }
 
       saveState();
@@ -1805,9 +1918,7 @@
         if (parent) {
           parent.sublists = (parent.sublists || []).filter((s) => s.id !== listId);
           state.tasks.forEach((t) => {
-            if (t.listId === parentId && t.sublistId === listId) {
-              t.sublistId = null;
-            }
+            if (t.listId === parentId && t.sublistId === listId) t.sublistId = null;
           });
           if (state.ui.taskFilter.type === 'sub' && state.ui.taskFilter.sublistId === listId) {
             state.ui.taskFilter = { type: 'main', listId: parentId, sublistId: null };
@@ -1827,14 +1938,12 @@
       showToast('Liste gelöscht');
     });
 
-    // Settings & Backup Modal
+    // Settings Modal
     els.settingsBtn.addEventListener('click', () => {
       updateOnlineStatus();
       els.settingsModal.classList.remove('hidden');
     });
-    els.closeSettingsModalBtn.addEventListener('click', () => {
-      els.settingsModal.classList.add('hidden');
-    });
+    els.closeSettingsModalBtn.addEventListener('click', () => els.settingsModal.classList.add('hidden'));
     els.settingsModal.addEventListener('click', (e) => {
       if (e.target === els.settingsModal) els.settingsModal.classList.add('hidden');
     });
@@ -1874,20 +1983,16 @@
       e.target.value = '';
     });
 
-    // Online/Offline Events
     window.addEventListener('online', updateOnlineStatus);
     window.addEventListener('offline', updateOnlineStatus);
 
-    // Refresh "now" line every minute
     setInterval(() => {
-      if (state.ui.activeView === 'calendar') {
-        renderCalTimeline();
-      }
+      if (state.ui.activeView === 'calendar') renderCalTimeline();
     }, 60000);
   }
 
   // =========================================================================
-  // PWA Service Worker & Install Prompt (GitHub Pages Relative Paths)
+  // PWA Service Worker & Install Prompt
   // =========================================================================
 
   let deferredInstallPrompt = null;
@@ -1945,6 +2050,7 @@
   applyTheme();
   updateOnlineStatus();
   bindEvents();
+  initViewSwipe();
   initBottomSheetResize();
   initDragAndDrop();
   initPWA();
