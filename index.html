@@ -17,12 +17,9 @@
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- Top Navigation Bar -->
+    <!-- Top Navigation Bar (ohne Burger-Menü) -->
     <header class="topbar">
       <div class="topbar-left">
-        <button id="mobileMenuBtn" class="icon-btn mobile-only" aria-label="Listen öffnen" title="Listen">
-          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
-        </button>
         <div class="brand">
           <span class="brand-dot"></span>
           <span class="brand-title">Timebox</span>
@@ -47,149 +44,156 @@
       </div>
     </header>
 
-    <!-- VIEW 1: AUFGABEN & LISTEN -->
-    <main id="tasksView" class="view active tasks-layout">
-      <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
-
-      <aside id="sidebar" class="sidebar" aria-label="Listen-Navigation">
-        <div class="sidebar-header mobile-only">
-          <span class="sidebar-title">Listen</span>
-          <button id="closeSidebarBtn" class="icon-btn" aria-label="Menü schließen">✕</button>
-        </div>
-
-        <div class="smart-lists">
-          <button class="nav-item active" data-filter-type="myday">
-            <span class="nav-icon">☀️</span>
-            <span class="nav-label">Mein Tag</span>
-            <span class="nav-count" id="countMyDay">0</span>
-          </button>
-          <button class="nav-item" data-filter-type="planned">
-            <span class="nav-icon">📅</span>
-            <span class="nav-label">Geplant</span>
-            <span class="nav-count" id="countPlanned">0</span>
-          </button>
-          <button class="nav-item" data-filter-type="all">
-            <span class="nav-icon">📋</span>
-            <span class="nav-label">Alle Aufgaben</span>
-            <span class="nav-count" id="countAll">0</span>
-          </button>
-        </div>
-
-        <div class="sidebar-divider"></div>
-
-        <div class="sidebar-section-header">
-          <span>Hauptlisten</span>
-          <button id="addMainListBtn" class="small-action-btn" title="Neue Hauptliste erstellen">+ Neu</button>
-        </div>
-
-        <div id="mainListsTree" class="lists-tree"></div>
-      </aside>
-
-      <section class="tasks-main">
-        <!-- Quick horizontal chips on mobile for fast list switching -->
-        <div id="mobileQuickChips" class="mobile-quick-chips mobile-only"></div>
-
-        <div class="tasks-header">
-          <div class="tasks-header-info">
-            <h1 id="activeListTitle" class="active-list-title">Mein Tag</h1>
-            <p id="activeListSubtitle" class="active-list-subtitle"></p>
+    <!-- Wisch-Bereich für Wechsel zwischen Aufgaben <-> Kalender -->
+    <div id="mainSwipeArea" class="main-swipe-area">
+      <!-- VIEW 1: AUFGABEN & LISTEN -->
+      <main id="tasksView" class="view active tasks-layout">
+        <!-- Desktop Sidebar (nur auf breiten Bildschirmen) -->
+        <aside id="sidebar" class="sidebar desktop-only" aria-label="Listen-Navigation">
+          <div class="smart-lists">
+            <button class="nav-item active" data-filter-type="myday">
+              <span class="nav-icon">☀️</span>
+              <span class="nav-label">Mein Tag</span>
+              <span class="nav-count" id="countMyDay">0</span>
+            </button>
+            <button class="nav-item" data-filter-type="planned">
+              <span class="nav-icon">📅</span>
+              <span class="nav-label">Geplant</span>
+              <span class="nav-count" id="countPlanned">0</span>
+            </button>
+            <button class="nav-item" data-filter-type="all">
+              <span class="nav-icon">📋</span>
+              <span class="nav-label">Alle Aufgaben</span>
+              <span class="nav-count" id="countAll">0</span>
+            </button>
           </div>
-          <label class="toggle-completed-label">
-            <input type="checkbox" id="showCompletedToggle" />
-            <span>Erledigte</span>
-          </label>
-        </div>
 
-        <!-- Clean Quick-Add Bar (no date input on creation — date is set when clicking a task) -->
-        <form id="quickAddForm" class="quick-add-form" autocomplete="off">
-          <input
-            type="text"
-            id="quickAddInput"
-            class="quick-add-input"
-            placeholder="Neue Aufgabe hinzufügen..."
-            aria-label="Neue Aufgabe"
-            required
-          />
-          <select id="quickAddSublistSelect" class="quick-add-sublist hidden" aria-label="Unterliste wählen"></select>
-          <button type="submit" class="quick-add-btn" aria-label="Hinzufügen">+</button>
-        </form>
+          <div class="sidebar-divider"></div>
 
-        <div id="tasksListContainer" class="tasks-list-container"></div>
-      </section>
-    </main>
-
-    <!-- VIEW 2: KALENDER & TIMEBOXING -->
-    <main id="calendarView" class="view calendar-layout">
-      <!-- Top Date Navigation + Month Dropdown Toggle -->
-      <div class="cal-header">
-        <div class="cal-nav-group">
-          <button id="calPrevDayBtn" class="icon-btn" aria-label="Vorheriger Tag" title="Vorheriger Tag">‹</button>
-          <button id="calMonthToggleBtn" class="cal-date-toggle" aria-expanded="false" aria-controls="calMonthDrawer">
-            <span id="calSelectedDateLabel">Mo, 14. Dez 2026</span>
-            <span class="cal-month-pill">Monat <span id="calMonthChevron" class="chevron">▾</span></span>
-          </button>
-          <button id="calNextDayBtn" class="icon-btn" aria-label="Nächster Tag" title="Nächster Tag">›</button>
-        </div>
-        <button id="calTodayBtn" class="cal-today-btn">Heute</button>
-      </div>
-
-      <!-- Collapsible Month Grid (Numbers only + Drag & Drop onto any day!) -->
-      <div id="calMonthDrawer" class="cal-month-drawer" aria-hidden="true">
-        <div class="cal-month-inner">
-          <div class="cal-month-bar">
-            <button id="monthPrevBtn" class="month-nav-btn" aria-label="Vorheriger Monat">‹</button>
-            <div class="month-title-wrap">
-              <span id="monthLabel" class="month-label">Dezember 2026</span>
-              <span class="month-drop-hint">Aufgabe per Drag &amp; Drop auf Tag ziehen</span>
-            </div>
-            <button id="monthNextBtn" class="month-nav-btn" aria-label="Nächster Monat">›</button>
+          <div class="sidebar-section-header">
+            <span>Hauptlisten</span>
+            <button id="addMainListBtn" class="small-action-btn" title="Neue Hauptliste erstellen">+ Neu</button>
           </div>
-          <div class="month-weekdays">
-            <span>Mo</span><span>Di</span><span>Mi</span><span>Do</span><span>Fr</span><span>Sa</span><span>So</span>
-          </div>
-          <div id="monthGrid" class="month-grid"></div>
-        </div>
-      </div>
 
-      <!-- Scrollable Day Area: Daily Due Tasks + Hourly Timebox Grid -->
-      <div id="calDayScroll" class="cal-day-scroll">
-        <div id="calDayTasksStrip" class="cal-day-tasks-strip"></div>
-        <div id="calTimeline" class="cal-timeline"></div>
-      </div>
+          <div id="mainListsTree" class="lists-tree"></div>
+        </aside>
 
-      <!-- Touch-Resizable Bottom Task Sheet (Collapse/Expand + Smooth Finger Drag Up/Down) -->
-      <section id="calBottomSheet" class="cal-bottom-sheet" aria-label="Aufgabenfenster">
-        <div id="sheetHandleBar" class="sheet-handle-bar">
-          <div class="sheet-grip" aria-hidden="true"></div>
-          <div class="sheet-bar-row">
-            <div class="sheet-bar-left">
-              <span class="sheet-bar-title">Aufgaben</span>
-              <span id="sheetTaskCount" class="sheet-badge">0</span>
-            </div>
-            <div class="sheet-bar-right">
-              <span class="sheet-drag-tip">Ziehen zum Verschieben</span>
-              <button id="sheetToggleBtn" class="sheet-toggle-btn" aria-label="Aufgabenfenster ein- oder ausklappen" title="Ein-/Ausklappen">
-                <span id="sheetToggleIcon">▾</span>
-              </button>
+        <section class="tasks-main">
+          <!-- Direkte Haupt- & Unterlisten-Auswahl oben -->
+          <div class="inline-lists-panel">
+            <div id="topMainListsBar" class="lists-chip-row no-swipe" role="navigation" aria-label="Hauptlisten"></div>
+            <div id="topSublistsWrapper" class="sublists-bar-wrapper hidden">
+              <div id="topSublistsBar" class="lists-chip-row sublists-chip-row no-swipe" role="navigation" aria-label="Unterlisten"></div>
             </div>
           </div>
+
+          <div class="tasks-content-scroll">
+            <div class="tasks-header">
+              <div class="tasks-header-info">
+                <div class="active-title-row">
+                  <h1 id="activeListTitle" class="active-list-title">Mein Tag</h1>
+                  <button id="editActiveListBtn" class="mini-edit-btn hidden" title="Aktive Liste bearbeiten" aria-label="Aktive Liste bearbeiten">✎</button>
+                </div>
+                <p id="activeListSubtitle" class="active-list-subtitle"></p>
+              </div>
+              <label class="toggle-completed-label">
+                <input type="checkbox" id="showCompletedToggle" />
+                <span>Erledigte</span>
+              </label>
+            </div>
+
+            <!-- Schnell-Erstellen ohne Datumszwang (Datum beim Anklicken der Aufgabe) -->
+            <form id="quickAddForm" class="quick-add-form" autocomplete="off">
+              <input
+                type="text"
+                id="quickAddInput"
+                class="quick-add-input"
+                placeholder="Neue Aufgabe hinzufügen..."
+                aria-label="Neue Aufgabe"
+                required
+              />
+              <select id="quickAddSublistSelect" class="quick-add-sublist hidden" aria-label="Unterliste wählen"></select>
+              <button type="submit" class="quick-add-btn" aria-label="Hinzufügen">+</button>
+            </form>
+
+            <div id="tasksListContainer" class="tasks-list-container"></div>
+          </div>
+        </section>
+      </main>
+
+      <!-- VIEW 2: KALENDER & TIMEBOXING -->
+      <main id="calendarView" class="view calendar-layout">
+        <div class="cal-header">
+          <div class="cal-nav-group">
+            <button id="calPrevDayBtn" class="icon-btn" aria-label="Vorheriger Tag" title="Vorheriger Tag">‹</button>
+            <button id="calMonthToggleBtn" class="cal-date-toggle" aria-expanded="false" aria-controls="calMonthDrawer">
+              <span id="calSelectedDateLabel">Mo, 14. Dez 2026</span>
+              <span class="cal-month-pill">Monat <span id="calMonthChevron" class="chevron">▾</span></span>
+            </button>
+            <button id="calNextDayBtn" class="icon-btn" aria-label="Nächster Tag" title="Nächster Tag">›</button>
+          </div>
+          <button id="calTodayBtn" class="cal-today-btn">Heute</button>
         </div>
 
-        <div class="sheet-body">
-          <div id="sheetFilterBar" class="sheet-filter-bar"></div>
-          <div id="sheetTasksList" class="sheet-tasks-list"></div>
+        <!-- Herunterklappbare Monatsansicht (nur Nummern + Drag & Drop) -->
+        <div id="calMonthDrawer" class="cal-month-drawer" aria-hidden="true">
+          <div class="cal-month-inner">
+            <div class="cal-month-bar">
+              <button id="monthPrevBtn" class="month-nav-btn" aria-label="Vorheriger Monat">‹</button>
+              <div class="month-title-wrap">
+                <span id="monthLabel" class="month-label">Dezember 2026</span>
+                <span class="month-drop-hint">Aufgabe per Drag &amp; Drop auf Tag ziehen</span>
+              </div>
+              <button id="monthNextBtn" class="month-nav-btn" aria-label="Nächster Monat">›</button>
+            </div>
+            <div class="month-weekdays">
+              <span>Mo</span><span>Di</span><span>Mi</span><span>Do</span><span>Fr</span><span>Sa</span><span>So</span>
+            </div>
+            <div id="monthGrid" class="month-grid"></div>
+          </div>
         </div>
-      </section>
-    </main>
+
+        <!-- Tagesaufgaben & Stundenplan -->
+        <div id="calDayScroll" class="cal-day-scroll">
+          <div id="calDayTasksStrip" class="cal-day-tasks-strip"></div>
+          <div id="calTimeline" class="cal-timeline"></div>
+        </div>
+
+        <!-- Per Touch verschiebbares & ein-/ausklappbares Aufgabenfenster -->
+        <section id="calBottomSheet" class="cal-bottom-sheet" aria-label="Aufgabenfenster">
+          <div id="sheetHandleBar" class="sheet-handle-bar no-swipe">
+            <div class="sheet-grip" aria-hidden="true"></div>
+            <div class="sheet-bar-row">
+              <div class="sheet-bar-left">
+                <span class="sheet-bar-title">Aufgaben</span>
+                <span id="sheetTaskCount" class="sheet-badge">0</span>
+              </div>
+              <div class="sheet-bar-right">
+                <span class="sheet-drag-tip">Ziehen zum Verschieben</span>
+                <button id="sheetToggleBtn" class="sheet-toggle-btn" aria-label="Aufgabenfenster ein- oder ausklappen" title="Ein-/Ausklappen">
+                  <span id="sheetToggleIcon">▾</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="sheet-body">
+            <div id="sheetFilterBar" class="sheet-filter-bar no-swipe"></div>
+            <div id="sheetSubfilterBar" class="sheet-subfilter-bar no-swipe hidden"></div>
+            <div id="sheetTasksList" class="sheet-tasks-list"></div>
+          </div>
+        </section>
+      </main>
+    </div>
   </div>
 
-  <!-- Floating Drag Ghost for Touch + Mouse Drag & Drop -->
+  <!-- Floating Drag Ghost -->
   <div id="dragGhost" class="drag-ghost hidden" aria-hidden="true"></div>
 
-  <!-- Toast Notification -->
+  <!-- Toast -->
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <!-- MODAL: Task Details (Click on any task to set Fälligkeitsdatum, Timebox, Sublist, Notes) -->
+  <!-- MODAL: Aufgabe bearbeiten -->
   <div id="taskModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="taskModalHeading">
     <div class="modal-card">
       <div class="modal-header">
@@ -267,7 +271,7 @@
     </div>
   </div>
 
-  <!-- MODAL: Main List / Sublist Create & Edit -->
+  <!-- MODAL: Hauptliste / Unterliste -->
   <div id="listModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="listModalHeading">
     <div class="modal-card modal-small">
       <div class="modal-header">
@@ -299,7 +303,7 @@
     </div>
   </div>
 
-  <!-- MODAL: Settings, Offline Status & Backup -->
+  <!-- MODAL: Einstellungen & Backup -->
   <div id="settingsModal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalHeading">
     <div class="modal-card modal-small">
       <div class="modal-header">
