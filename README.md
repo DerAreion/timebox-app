@@ -18,7 +18,6 @@ Vollständiges Update-Paket für dein GitHub-Pages-Repository. Alle Pfade in `in
    - Enthält vollständige PNG-Icons (`192x192`, `512x512`, `maskable`, `apple-touch-icon`), `manifest.webmanifest`, `.nojekyll` und Service Worker (`sw.js`).
    - Alle Daten werden lokal im Browser (`localStorage`) gespeichert und lassen sich in den Einstellungen als JSON-Backup exportieren/importieren.
 
-## So aktualisierst du dein GitHub-Repository
 
 1. Entpacke die Datei `timebox-app-github-update.zip`.
 2. Ersetze im Hauptordner deines GitHub-Repositories die bestehenden Dateien durch alle entpackten Dateien und den Ordner `icons/` (inklusive `.nojekyll`).
