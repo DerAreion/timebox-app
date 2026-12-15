@@ -19,8 +19,8 @@
   const TIMELINE_START_HOUR = 6;
   const TIMELINE_END_HOUR = 23;
   const SLOT_MINUTES = 30;
-  const SLOT_HEIGHT_PX = 28;      // Tagesansicht: 28px pro 30 Min = 56px/Std
-  const WEEK_HOUR_HEIGHT_PX = 48; // Wochenansicht: 48px pro Std
+  const SLOT_HEIGHT_PX = 42;      // Tagesansicht: 42px pro 30 Min = 84px/Std (1,5x)
+  const WEEK_HOUR_HEIGHT_PX = 72; // Wochenansicht: 72px pro Std (1,5x)
   const DAY_NAMES_SHORT = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
   const MONTH_NAMES_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
   const VIEW_ORDER = ['tasks', 'calendar', 'pomodoro'];
@@ -675,10 +675,13 @@
   function applyTheme() {
     const isDark = state.ui.theme === 'dark';
     document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+    const edgeBg = isDark ? '#111827' : '#ffffff';
+    document.documentElement.style.backgroundColor = edgeBg;
+    if (document.body) document.body.style.backgroundColor = edgeBg;
     els.themeIconSun.classList.toggle('hidden', !isDark);
     els.themeIconMoon.classList.toggle('hidden', isDark);
     const themeMeta = document.querySelector('meta[name="theme-color"]');
-    if (themeMeta) themeMeta.setAttribute('content', isDark ? '#111827' : '#ffffff');
+    if (themeMeta) themeMeta.setAttribute('content', edgeBg);
   }
 
   function updateOnlineStatus() {
@@ -1354,7 +1357,7 @@
       return;
     }
 
-    function renderTaskItemHtml(task, hideSublistBadge = false) {
+    function renderTaskItemHtml(task, badgeMode = 'default') {
       const list = getListById(task.listId);
       const sub = getSublistInfo(task.listId, task.sublistId);
       const accentColor = getSublistColor(list, task.sublistId);
@@ -1362,19 +1365,21 @@
       const inMyDayToday = isTaskInMyDayForDate(task, today);
       const canRemoveManualMyDay = task.manualMyDayDate === today && task.dueDate !== today && task.scheduledDate !== today;
 
-      if (filter.type === 'main') {
-        if (sub && !hideSublistBadge) {
-          metaBadges.push(`<span class="sublist-label">↳ ${escapeHtml(sub.name)}</span>`);
-        }
-      } else if (filter.type !== 'sub') {
-        if (list) {
-          const originText = sub ? `${list.name} › ${sub.name}` : list.name;
-          metaBadges.push(`
-            <span class="list-origin-label">
-              <span class="origin-dot" style="background:${accentColor}"></span>
-              ${escapeHtml(originText)}
-            </span>
-          `);
+      if (badgeMode === 'default') {
+        if (filter.type === 'main') {
+          if (sub) {
+            metaBadges.push(`<span class="sublist-label">↳ ${escapeHtml(sub.name)}</span>`);
+          }
+        } else if (filter.type !== 'sub') {
+          if (list) {
+            const originText = sub ? `${list.name} › ${sub.name}` : list.name;
+            metaBadges.push(`
+              <span class="list-origin-label">
+                <span class="origin-dot" style="background:${accentColor}"></span>
+                ${escapeHtml(originText)}
+              </span>
+            `);
+          }
         }
       }
 
@@ -1415,14 +1420,15 @@
       `;
     }
 
+    const collapsedMap = state.ui.collapsedSublists || {};
+
     if (filter.type === 'main') {
       const activeList = getListById(filter.listId);
       const sublists = activeList && Array.isArray(activeList.sublists) ? activeList.sublists : [];
       const validSubIds = new Set(sublists.map((s) => s.id));
       const directTasks = tasks.filter((t) => !t.sublistId || !validSubIds.has(t.sublistId));
-      const collapsedMap = state.ui.collapsedSublists || {};
 
-      let html = directTasks.map((t) => renderTaskItemHtml(t, false)).join('');
+      let html = directTasks.map((t) => renderTaskItemHtml(t, 'default')).join('');
 
       sublists.forEach((sub) => {
         const subTasks = tasks.filter((t) => t.sublistId === sub.id);
@@ -1440,7 +1446,7 @@
               <span class="sublist-group-count">${subTasks.length}</span>
             </button>
             <div class="sublist-group-items">
-              ${subTasks.map((t) => renderTaskItemHtml(t, true)).join('')}
+              ${subTasks.map((t) => renderTaskItemHtml(t, 'hideOrigin')).join('')}
             </div>
           </div>
         `;
@@ -1450,7 +1456,69 @@
       return;
     }
 
-    els.tasksListContainer.innerHTML = tasks.map((t) => renderTaskItemHtml(t, false)).join('');
+    if (filter.type === 'all' || filter.type === 'planned') {
+      const validListIds = new Set(state.lists.map((l) => l.id));
+      let html = '';
+
+      state.lists.forEach((list) => {
+        const listTasks = tasks.filter((t) => t.listId === list.id);
+        if (!listTasks.length) return;
+
+        const sublists = Array.isArray(list.sublists) ? list.sublists : [];
+        const validSubIds = new Set(sublists.map((s) => s.id));
+        const directTasks = listTasks.filter((t) => !t.sublistId || !validSubIds.has(t.sublistId));
+        const mainKey = `tasks|${filter.type}|main|${list.id}`;
+        const isMainCollapsed = Boolean(collapsedMap[mainKey]);
+
+        let innerHtml = directTasks.map((t) => renderTaskItemHtml(t, 'hideOrigin')).join('');
+
+        sublists.forEach((sub) => {
+          const subTasks = listTasks.filter((t) => t.sublistId === sub.id);
+          if (!subTasks.length) return;
+          const subKey = `tasks|${filter.type}|sub|${list.id}|${sub.id}`;
+          const isSubCollapsed = Boolean(collapsedMap[subKey]);
+          const subColor = getSublistColor(list, sub.id);
+
+          innerHtml += `
+            <div class="sublist-group ${isSubCollapsed ? 'is-collapsed' : ''}" data-sublist-group="${subKey}">
+              <button type="button" class="sublist-group-header" data-toggle-sublist="${subKey}" aria-expanded="${String(!isSubCollapsed)}">
+                <span class="sublist-group-chevron" aria-hidden="true">▾</span>
+                <span class="origin-dot" style="background:${subColor}"></span>
+                <span class="sublist-group-title">${escapeHtml(sub.name)}</span>
+                <span class="sublist-group-count">${subTasks.length}</span>
+              </button>
+              <div class="sublist-group-items">
+                ${subTasks.map((t) => renderTaskItemHtml(t, 'hideOrigin')).join('')}
+              </div>
+            </div>
+          `;
+        });
+
+        html += `
+          <div class="sublist-group is-mainlist-group ${isMainCollapsed ? 'is-collapsed' : ''}" data-sublist-group="${mainKey}">
+            <button type="button" class="sublist-group-header is-mainlist-header" data-toggle-sublist="${mainKey}" aria-expanded="${String(!isMainCollapsed)}">
+              <span class="sublist-group-chevron" aria-hidden="true">▾</span>
+              <span class="origin-dot" style="background:${list.color}"></span>
+              <span class="sublist-group-title">${escapeHtml(list.name)}</span>
+              <span class="sublist-group-count">${listTasks.length}</span>
+            </button>
+            <div class="sublist-group-items">
+              ${innerHtml}
+            </div>
+          </div>
+        `;
+      });
+
+      const orphanTasks = tasks.filter((t) => !t.listId || !validListIds.has(t.listId));
+      if (orphanTasks.length) {
+        html += orphanTasks.map((t) => renderTaskItemHtml(t, 'default')).join('');
+      }
+
+      els.tasksListContainer.innerHTML = html;
+      return;
+    }
+
+    els.tasksListContainer.innerHTML = tasks.map((t) => renderTaskItemHtml(t, 'default')).join('');
   }
 
   // =========================================================================
@@ -1783,6 +1851,7 @@
 
     const pills = [
       { type: 'myday', listId: null, label: '☀️ Mein Tag' },
+      { type: 'planned', listId: null, label: '📅 Geplant' },
       { type: 'all', listId: null, label: '📋 Alle' }
     ];
     state.lists.forEach((l) => {
@@ -1828,22 +1897,24 @@
       return;
     }
 
-    els.sheetTasksList.innerHTML = tasks.map((task) => {
+    function renderSheetTaskItemHtml(task, badgeMode = 'default') {
       const list = getListById(task.listId);
       const sub = getSublistInfo(task.listId, task.sublistId);
       const accentColor = getSublistColor(list, task.sublistId);
       const badges = [];
 
-      if (sf.type === 'main') {
-        if (sub) badges.push(`<span class="sublist-label">↳ ${escapeHtml(sub.name)}</span>`);
-      } else if (sf.type !== 'sub' && list) {
-        const originText = sub ? `${list.name} › ${sub.name}` : list.name;
-        badges.push(`
-          <span class="list-origin-label">
-            <span class="origin-dot" style="background:${accentColor}"></span>
-            ${escapeHtml(originText)}
-          </span>
-        `);
+      if (badgeMode === 'default') {
+        if (sf.type === 'main') {
+          if (sub) badges.push(`<span class="sublist-label">↳ ${escapeHtml(sub.name)}</span>`);
+        } else if (sf.type !== 'sub' && list) {
+          const originText = sub ? `${list.name} › ${sub.name}` : list.name;
+          badges.push(`
+            <span class="list-origin-label">
+              <span class="origin-dot" style="background:${accentColor}"></span>
+              ${escapeHtml(originText)}
+            </span>
+          `);
+        }
       }
 
       if (task.dueDate) {
@@ -1866,7 +1937,106 @@
           <span class="drag-grip" data-drag-grip="${task.id}" title="In Kalender ziehen">⋮⋮</span>
         </div>
       `;
-    }).join('');
+    }
+
+    const collapsedMap = state.ui.collapsedSublists || {};
+
+    if (sf.type === 'main' && activeMainList) {
+      const sublists = Array.isArray(activeMainList.sublists) ? activeMainList.sublists : [];
+      const validSubIds = new Set(sublists.map((s) => s.id));
+      const directTasks = tasks.filter((t) => !t.sublistId || !validSubIds.has(t.sublistId));
+
+      let html = directTasks.map((t) => renderSheetTaskItemHtml(t, 'default')).join('');
+
+      sublists.forEach((sub) => {
+        const subTasks = tasks.filter((t) => t.sublistId === sub.id);
+        if (!subTasks.length) return;
+        const key = `cal|main|${activeMainList.id}|${sub.id}`;
+        const isCollapsed = Boolean(collapsedMap[key]);
+        const subColor = getSublistColor(activeMainList, sub.id);
+
+        html += `
+          <div class="sublist-group ${isCollapsed ? 'is-collapsed' : ''}" data-sublist-group="${key}">
+            <button type="button" class="sublist-group-header" data-toggle-sublist="${key}" aria-expanded="${String(!isCollapsed)}">
+              <span class="sublist-group-chevron" aria-hidden="true">▾</span>
+              <span class="origin-dot" style="background:${subColor}"></span>
+              <span class="sublist-group-title">${escapeHtml(sub.name)}</span>
+              <span class="sublist-group-count">${subTasks.length}</span>
+            </button>
+            <div class="sublist-group-items">
+              ${subTasks.map((t) => renderSheetTaskItemHtml(t, 'hideOrigin')).join('')}
+            </div>
+          </div>
+        `;
+      });
+
+      els.sheetTasksList.innerHTML = html;
+      return;
+    }
+
+    if (sf.type === 'all' || sf.type === 'planned') {
+      const validListIds = new Set(state.lists.map((l) => l.id));
+      let html = '';
+
+      state.lists.forEach((list) => {
+        const listTasks = tasks.filter((t) => t.listId === list.id);
+        if (!listTasks.length) return;
+
+        const sublists = Array.isArray(list.sublists) ? list.sublists : [];
+        const validSubIds = new Set(sublists.map((s) => s.id));
+        const directTasks = listTasks.filter((t) => !t.sublistId || !validSubIds.has(t.sublistId));
+        const mainKey = `cal|${sf.type}|main|${list.id}`;
+        const isMainCollapsed = Boolean(collapsedMap[mainKey]);
+
+        let innerHtml = directTasks.map((t) => renderSheetTaskItemHtml(t, 'hideOrigin')).join('');
+
+        sublists.forEach((sub) => {
+          const subTasks = listTasks.filter((t) => t.sublistId === sub.id);
+          if (!subTasks.length) return;
+          const subKey = `cal|${sf.type}|sub|${list.id}|${sub.id}`;
+          const isSubCollapsed = Boolean(collapsedMap[subKey]);
+          const subColor = getSublistColor(list, sub.id);
+
+          innerHtml += `
+            <div class="sublist-group ${isSubCollapsed ? 'is-collapsed' : ''}" data-sublist-group="${subKey}">
+              <button type="button" class="sublist-group-header" data-toggle-sublist="${subKey}" aria-expanded="${String(!isSubCollapsed)}">
+                <span class="sublist-group-chevron" aria-hidden="true">▾</span>
+                <span class="origin-dot" style="background:${subColor}"></span>
+                <span class="sublist-group-title">${escapeHtml(sub.name)}</span>
+                <span class="sublist-group-count">${subTasks.length}</span>
+              </button>
+              <div class="sublist-group-items">
+                ${subTasks.map((t) => renderSheetTaskItemHtml(t, 'hideOrigin')).join('')}
+              </div>
+            </div>
+          `;
+        });
+
+        html += `
+          <div class="sublist-group is-mainlist-group ${isMainCollapsed ? 'is-collapsed' : ''}" data-sublist-group="${mainKey}">
+            <button type="button" class="sublist-group-header is-mainlist-header" data-toggle-sublist="${mainKey}" aria-expanded="${String(!isMainCollapsed)}">
+              <span class="sublist-group-chevron" aria-hidden="true">▾</span>
+              <span class="origin-dot" style="background:${list.color}"></span>
+              <span class="sublist-group-title">${escapeHtml(list.name)}</span>
+              <span class="sublist-group-count">${listTasks.length}</span>
+            </button>
+            <div class="sublist-group-items">
+              ${innerHtml}
+            </div>
+          </div>
+        `;
+      });
+
+      const orphanTasks = tasks.filter((t) => !t.listId || !validListIds.has(t.listId));
+      if (orphanTasks.length) {
+        html += orphanTasks.map((t) => renderSheetTaskItemHtml(t, 'default')).join('');
+      }
+
+      els.sheetTasksList.innerHTML = html;
+      return;
+    }
+
+    els.sheetTasksList.innerHTML = tasks.map((t) => renderSheetTaskItemHtml(t, 'default')).join('');
   }
 
   // =========================================================================
@@ -2498,7 +2668,7 @@
 
     els.calendarView.addEventListener('pointerdown', (e) => {
       if (e.button !== undefined && e.button !== 0) return;
-      if (e.target.closest('[data-cal-check]') || e.target.closest('[data-toggle-day-strip]')) return;
+      if (e.target.closest('[data-cal-check]') || e.target.closest('[data-toggle-day-strip]') || e.target.closest('[data-toggle-sublist]')) return;
 
       const isTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
       clearPendingResize();
@@ -3471,6 +3641,18 @@
     });
 
     els.calendarView.addEventListener('click', (e) => {
+      // Auf-/Zuklappen von Haupt- und Unterlisten im Kalender-Aufgabenfenster
+      const subToggle = e.target.closest('[data-toggle-sublist]');
+      if (subToggle) {
+        e.stopPropagation();
+        const key = subToggle.getAttribute('data-toggle-sublist');
+        if (!state.ui.collapsedSublists) state.ui.collapsedSublists = {};
+        state.ui.collapsedSublists[key] = !state.ui.collapsedSublists[key];
+        saveState();
+        renderBottomSheet();
+        return;
+      }
+
       // Kleiner Pfeil zum Ein-/Ausblenden der Tagesaufgaben-Leiste
       const stripToggle = e.target.closest('[data-toggle-day-strip]');
       if (stripToggle) {
@@ -3855,10 +4037,17 @@
     });
 
     if ('serviceWorker' in navigator) {
+      let swReloading = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (swReloading) return;
+        swReloading = true;
+        window.location.reload();
+      });
       navigator.serviceWorker
-        .register('./sw.js', { scope: './' })
+        .register('./sw.js', { scope: './', updateViaCache: 'none' })
         .then((reg) => {
           els.swStatusText.textContent = reg.active ? 'Aktiv · Offline bereit' : 'Wird eingerichtet…';
+          if (typeof reg.update === 'function') reg.update().catch(() => {});
           reg.addEventListener('updatefound', () => {
             els.swStatusText.textContent = 'Aktualisiert · Offline bereit';
           });

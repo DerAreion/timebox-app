@@ -3,6 +3,7 @@
    ========================================================================== */
 
 :root {
+  color-scheme: light;
   --bg: #f8fafc;
   --surface: #ffffff;
   --surface-alt: #f1f5f9;
@@ -31,6 +32,7 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   --bg: #0b1120;
   --surface: #111827;
   --surface-alt: #1e293b;
@@ -89,10 +91,11 @@ button {
    ========================================================================== */
 
 .app-shell {
+  position: fixed;
+  inset: 0;
   display: flex;
   flex-direction: column;
   height: 100%;
-  min-height: 100dvh;
   width: 100%;
   overflow: hidden;
   background: var(--bg);
@@ -1324,7 +1327,7 @@ button {
 }
 
 .timeline-slot {
-  height: 28px;
+  height: 42px;
   border-top: 1px solid var(--border);
   position: relative;
   transition: background 0.1s;
@@ -2856,7 +2859,7 @@ button {
   transition: transform 0.16s ease;
 }
 
-.sublist-group.is-collapsed .sublist-group-chevron {
+.sublist-group.is-collapsed > .sublist-group-header .sublist-group-chevron {
   transform: rotate(-90deg);
 }
 
@@ -2885,8 +2888,39 @@ button {
   padding-left: 8px;
 }
 
-.sublist-group.is-collapsed .sublist-group-items {
+.sublist-group.is-collapsed > .sublist-group-items {
   display: none;
+}
+
+.sublist-group.is-mainlist-group {
+  margin-top: 6px;
+}
+
+.sublist-group.is-mainlist-group:first-child {
+  margin-top: 0;
+}
+
+.sublist-group-header.is-mainlist-header {
+  background: var(--surface);
+  border-color: var(--border-strong);
+  font-weight: 700;
+}
+
+.sublist-group-items .sublist-group {
+  margin-top: 3px;
+}
+
+.sheet-tasks-list .sublist-group {
+  margin-top: 4px;
+}
+
+.sheet-tasks-list .sublist-group:first-child {
+  margin-top: 0;
+}
+
+.sheet-tasks-list .sublist-group-header {
+  padding: 5px 9px;
+  font-size: 12.5px;
 }
 
 .pomo-subgroup-header {
