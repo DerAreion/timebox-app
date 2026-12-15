@@ -24,6 +24,7 @@
   const DAY_NAMES_SHORT = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
   const MONTH_NAMES_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
   const VIEW_ORDER = ['tasks', 'calendar', 'pomodoro'];
+  const TOUCH_DROP_OFFSET_Y = -58; // Ziel & Vorschau oberhalb der Fingerspitze
 
   // =========================================================================
   // Date & Time Helpers
@@ -227,6 +228,7 @@
         calMode: 'week', // 'week' | 'day'
         calMonthYear: { year: now.getFullYear(), month: now.getMonth() },
         calMonthOpen: false,
+        calDayStripCollapsed: false,
         calSheetFilter: { type: 'all', listId: null, sublistId: null },
         sheetHeight: 230,
         sheetCollapsed: false,
@@ -401,6 +403,7 @@
   const els = {
     app: document.getElementById('app'),
     mainSwipeArea: document.getElementById('mainSwipeArea'),
+    viewsTrack: document.getElementById('viewsTrack'),
     offlineBadge: document.getElementById('offlineBadge'),
     tabTasks: document.getElementById('tabTasks'),
     tabCalendar: document.getElementById('tabCalendar'),
@@ -441,6 +444,10 @@
     calModeWeekBtn: document.getElementById('calModeWeekBtn'),
     calModeDayBtn: document.getElementById('calModeDayBtn'),
     calTodayBtn: document.getElementById('calTodayBtn'),
+    calQuickAddBtn: document.getElementById('calQuickAddBtn'),
+    calQuickAddBar: document.getElementById('calQuickAddBar'),
+    calQuickAddInput: document.getElementById('calQuickAddInput'),
+    calQuickAddCloseBtn: document.getElementById('calQuickAddCloseBtn'),
     calMonthDrawer: document.getElementById('calMonthDrawer'),
     monthPrevBtn: document.getElementById('monthPrevBtn'),
     monthNextBtn: document.getElementById('monthNextBtn'),
@@ -471,7 +478,12 @@
     pomoStartPauseBtn: document.getElementById('pomoStartPauseBtn'),
     pomoResetBtn: document.getElementById('pomoResetBtn'),
     pomoSkipBtn: document.getElementById('pomoSkipBtn'),
-    pomoTaskSelect: document.getElementById('pomoTaskSelect'),
+    pomoTaskPickerBtn: document.getElementById('pomoTaskPickerBtn'),
+    pomoPickerSelected: document.getElementById('pomoPickerSelected'),
+    pomoTaskPickerPanel: document.getElementById('pomoTaskPickerPanel'),
+    pomoPickerFilterBar: document.getElementById('pomoPickerFilterBar'),
+    pomoPickerSubfilterBar: document.getElementById('pomoPickerSubfilterBar'),
+    pomoPickerList: document.getElementById('pomoPickerList'),
     pomoCompleteTaskBtn: document.getElementById('pomoCompleteTaskBtn'),
     pomoFocusMins: document.getElementById('pomoFocusMins'),
     pomoShortMins: document.getElementById('pomoShortMins'),
@@ -558,8 +570,19 @@
   let isSheetResizing = false;
   let taskCardSwipeActive = false;
 
-  function setActiveView(view, swipeDir = null) {
+  function applyViewsTrackOffset(idx, extraPx = 0) {
+    const pct = -(idx * (100 / VIEW_ORDER.length));
+    if (extraPx) {
+      els.viewsTrack.style.transform = `translate3d(calc(${pct}% + ${extraPx}px), 0, 0)`;
+    } else {
+      els.viewsTrack.style.transform = `translate3d(${pct}%, 0, 0)`;
+    }
+  }
+
+  function setActiveView(view, options = {}) {
     if (!VIEW_ORDER.includes(view)) view = 'tasks';
+    const prevView = state.ui.activeView;
+    const animate = options.animate !== false;
     state.ui.activeView = view;
     saveState();
 
@@ -571,24 +594,29 @@
 
     Object.entries(viewsMap).forEach(([key, item]) => {
       const isActive = key === view;
-      item.el.classList.remove('anim-slide-left', 'anim-slide-right');
       item.el.classList.toggle('active', isActive);
+      item.el.setAttribute('aria-hidden', String(!isActive));
       item.tab.classList.toggle('active', isActive);
       item.tab.setAttribute('aria-selected', String(isActive));
-
-      if (isActive && swipeDir === 'left') {
-        void item.el.offsetWidth;
-        item.el.classList.add('anim-slide-right');
-      } else if (isActive && swipeDir === 'right') {
-        void item.el.offsetWidth;
-        item.el.classList.add('anim-slide-left');
-      }
     });
+
+    const targetIdx = VIEW_ORDER.indexOf(view);
+    els.viewsTrack.classList.remove('is-dragging');
+    if (!animate) {
+      els.viewsTrack.classList.add('no-transition');
+      applyViewsTrackOffset(targetIdx, 0);
+      void els.viewsTrack.offsetWidth;
+      els.viewsTrack.classList.remove('no-transition');
+    } else {
+      applyViewsTrackOffset(targetIdx, 0);
+    }
 
     if (view === 'calendar') {
       applyBottomSheetHeight(false);
       renderCalendar();
-      scrollTimelineToDefault();
+      if (prevView !== 'calendar' || !animate) {
+        scrollTimelineToDefault();
+      }
     } else if (view === 'pomodoro') {
       renderPomodoroView();
     } else {
@@ -599,8 +627,11 @@
   function initViewSwipe() {
     let startX = 0;
     let startY = 0;
+    let lastDx = 0;
     let startTime = 0;
     let tracking = false;
+    let lock = null; // 'horizontal' | 'vertical' | null
+    let startedOnTaskCard = false;
 
     els.mainSwipeArea.addEventListener('touchstart', (e) => {
       if (e.touches.length !== 1) return;
@@ -612,6 +643,7 @@
         t.closest('[data-drag-grip]') ||
         t.closest('.resize-handle-top') ||
         t.closest('.resize-handle-bottom') ||
+        t.closest('[data-cal-check]') ||
         t.closest('.modal-overlay:not(.hidden)') ||
         t.closest('input, textarea, select')
       ) {
@@ -621,39 +653,87 @@
 
       startX = e.touches[0].clientX;
       startY = e.touches[0].clientY;
+      lastDx = 0;
       startTime = Date.now();
+      lock = null;
+      startedOnTaskCard = Boolean(t.closest('.task-swipe-wrapper'));
       tracking = true;
     }, { passive: true });
 
-    els.mainSwipeArea.addEventListener('touchmove', () => {
+    els.mainSwipeArea.addEventListener('touchmove', (e) => {
+      if (!tracking || e.touches.length !== 1) return;
       if (drag.active || resizeState.active || isSheetResizing || taskCardSwipeActive) {
+        if (lock === 'horizontal') {
+          els.viewsTrack.classList.remove('is-dragging');
+          applyViewsTrackOffset(VIEW_ORDER.indexOf(state.ui.activeView), 0);
+        }
         tracking = false;
-      }
-    }, { passive: true });
-
-    els.mainSwipeArea.addEventListener('touchend', (e) => {
-      if (!tracking || drag.active || resizeState.active || isSheetResizing || taskCardSwipeActive) {
-        tracking = false;
+        lock = null;
         return;
       }
-      tracking = false;
 
-      const touch = e.changedTouches && e.changedTouches[0];
-      if (!touch) return;
+      const dx = e.touches[0].clientX - startX;
+      const dy = e.touches[0].clientY - startY;
 
-      const dx = touch.clientX - startX;
-      const dy = touch.clientY - startY;
-      const dt = Date.now() - startTime;
-
-      if (dt < 650 && Math.abs(dx) > 62 && Math.abs(dx) > Math.abs(dy) * 1.45) {
-        const curIdx = VIEW_ORDER.indexOf(state.ui.activeView);
-        if (dx < 0 && curIdx < VIEW_ORDER.length - 1) {
-          setActiveView(VIEW_ORDER[curIdx + 1], 'left');
-        } else if (dx > 0 && curIdx > 0) {
-          setActiveView(VIEW_ORDER[curIdx - 1], 'right');
+      if (lock === null) {
+        if (Math.hypot(dx, dy) < 8) return;
+        // Rechts-Wischen auf einer Aufgabenkarte gehört dem „Mein Tag“-Swipe
+        if (state.ui.activeView === 'tasks' && startedOnTaskCard && dx > 0) {
+          lock = 'vertical';
+          tracking = false;
+          return;
+        }
+        if (Math.abs(dx) > Math.abs(dy) * 1.15) {
+          lock = 'horizontal';
+          els.viewsTrack.classList.add('is-dragging');
+        } else {
+          lock = 'vertical';
+          tracking = false;
+          return;
         }
       }
-    }, { passive: true });
+
+      if (lock === 'horizontal') {
+        e.preventDefault();
+        lastDx = dx;
+        const curIdx = VIEW_ORDER.indexOf(state.ui.activeView);
+        let visualDx = dx;
+        if ((curIdx === 0 && dx > 0) || (curIdx === VIEW_ORDER.length - 1 && dx < 0)) {
+          visualDx = dx * 0.24;
+        }
+        applyViewsTrackOffset(curIdx, visualDx);
+      }
+    }, { passive: false });
+
+    function finishViewSwipe() {
+      if (!tracking && lock !== 'horizontal') return;
+      const wasHorizontal = lock === 'horizontal';
+      const dx = lastDx;
+      const dt = Math.max(1, Date.now() - startTime);
+
+      tracking = false;
+      lock = null;
+      lastDx = 0;
+
+      if (!wasHorizontal) return;
+
+      els.viewsTrack.classList.remove('is-dragging');
+      const curIdx = VIEW_ORDER.indexOf(state.ui.activeView);
+      const containerW = els.mainSwipeArea.clientWidth || window.innerWidth;
+      const velocity = Math.abs(dx) / dt;
+      const shouldSwitch = Math.abs(dx) > Math.max(52, containerW * 0.21) || (Math.abs(dx) > 32 && velocity > 0.32);
+
+      if (shouldSwitch && dx < 0 && curIdx < VIEW_ORDER.length - 1) {
+        setActiveView(VIEW_ORDER[curIdx + 1], { animate: true });
+      } else if (shouldSwitch && dx > 0 && curIdx > 0) {
+        setActiveView(VIEW_ORDER[curIdx - 1], { animate: true });
+      } else {
+        applyViewsTrackOffset(curIdx, 0);
+      }
+    }
+
+    els.mainSwipeArea.addEventListener('touchend', finishViewSwipe, { passive: true });
+    els.mainSwipeArea.addEventListener('touchcancel', finishViewSwipe, { passive: true });
   }
 
   // =========================================================================
@@ -1107,15 +1187,29 @@
     const selDate = state.ui.selectedCalDate;
     const today = getLocalDateStr();
     const dayTasks = getTasksForCalendarDay(selDate);
+    const isCollapsed = Boolean(state.ui.calDayStripCollapsed);
+
+    els.calDayTasksStrip.classList.toggle('is-collapsed', isCollapsed);
 
     const label = selDate === today
       ? `Mein Tag & Fällig heute (${dayTasks.length})`
-      : `Aufgaben am ${formatShortDateDE(selDate)} (${dayTasks.length})`;
+      : `Aufgaben fällig am ${formatShortDateDE(selDate)} (${dayTasks.length})`;
+
+    const headerHtml = `
+      <div class="day-strip-header">
+        <button type="button" class="day-strip-toggle-btn" data-toggle-day-strip aria-expanded="${String(!isCollapsed)}" title="Ein-/Ausblenden">
+          <span class="day-strip-chevron" aria-hidden="true">▾</span>
+          <span>${escapeHtml(label)}</span>
+        </button>
+      </div>
+    `;
 
     if (!dayTasks.length) {
       els.calDayTasksStrip.innerHTML = `
-        <div class="day-strip-header"><span>${escapeHtml(label)}</span></div>
-        <div class="day-strip-empty">Keine Aufgaben für diesen Tag — ziehe eine Aufgabe auf einen Tag/Stundenplan oder nach unten zum Entfernen.</div>
+        ${headerHtml}
+        <div class="day-strip-body">
+          <div class="day-strip-empty">Keine Aufgaben für diesen Tag — ziehe eine Aufgabe auf einen Tag/Stundenplan oder tippe oben auf +.</div>
+        </div>
       `;
       return;
     }
@@ -1130,6 +1224,8 @@
              data-drag-source="calendar"
              style="border-left-color:${borderColor}"
              data-task-id="${task.id}">
+          <button type="button" class="cal-check-btn ${task.completed ? 'checked' : ''}"
+                  data-cal-check="${task.id}" aria-label="Aufgabe abhaken">${task.completed ? '✓' : ''}</button>
           <span>${escapeHtml(task.title)}</span>
           ${sub ? `<span class="pill-sub">↳ ${escapeHtml(sub.name)}</span>` : ''}
           ${hasTime ? `<span class="time-chip">⏱ ${minutesToTimeStr(task.startMinutes)}</span>` : ''}
@@ -1139,10 +1235,10 @@
     }).join('');
 
     els.calDayTasksStrip.innerHTML = `
-      <div class="day-strip-header">
-        <span>${escapeHtml(label)}</span>
+      ${headerHtml}
+      <div class="day-strip-body">
+        <div class="day-strip-list">${pillsHtml}</div>
       </div>
-      <div class="day-strip-list">${pillsHtml}</div>
     `;
   }
 
@@ -1223,7 +1319,11 @@
               <div class="resize-handle-top" data-resize-top="${task.id}" title="Startzeit anpassen">
                 <div class="resize-pill"></div>
               </div>
-              <div class="tb-title">${escapeHtml(task.title)}</div>
+              <div class="tb-week-row">
+                <button type="button" class="cal-check-btn is-week-check ${task.completed ? 'checked' : ''}"
+                        data-cal-check="${task.id}" aria-label="Aufgabe abhaken">${task.completed ? '✓' : ''}</button>
+                <div class="tb-title">${escapeHtml(task.title)}</div>
+              </div>
               ${height >= 34 && totalCols === 1 ? `<div class="tb-time">${minutesToTimeStr(task.startMinutes)}</div>` : ''}
               <div class="resize-handle-bottom" data-resize-bottom="${task.id}" title="Dauer anpassen">
                 <div class="resize-pill"></div>
@@ -1289,6 +1389,8 @@
             <div class="resize-pill"></div>
           </div>
           <div class="tb-row">
+            <button type="button" class="cal-check-btn ${task.completed ? 'checked' : ''}"
+                    data-cal-check="${task.id}" aria-label="Aufgabe abhaken">${task.completed ? '✓' : ''}</button>
             <span class="tb-title">${escapeHtml(task.title)}</span>
             <span class="tb-time">${timeRange}</span>
           </div>
@@ -1314,7 +1416,7 @@
       <div class="day-timeline-grid">
         ${slotsHtml}
         ${nowLineHtml}
-        <div class="timeline-blocks-layer">${blocksHtml}</div>
+        <div class="timeline-blocks-layer"><div id="dayDropHighlight" class="day-drop-highlight hidden"></div>${blocksHtml}</div>
       </div>
     `;
   }
@@ -1404,6 +1506,8 @@
 
       return `
         <div class="sheet-task-item draggable-task" data-drag-source="sheet" data-task-id="${task.id}">
+          <button type="button" class="cal-check-btn is-sheet-check ${task.completed ? 'checked' : ''}"
+                  data-cal-check="${task.id}" aria-label="Aufgabe abhaken">${task.completed ? '✓' : ''}</button>
           <div class="task-content">
             <div class="task-title">${escapeHtml(task.title)}</div>
             ${badges.length ? `<div class="task-meta">${badges.join('')}</div>` : ''}
@@ -1541,11 +1645,19 @@
   // Resize Engine für Timebox-Kacheln (oben & unten ziehen in Woche & Tag)
   // =========================================================================
 
+  function positionDragGhost(x, y, isTouch) {
+    const anchorY = isTouch ? Math.max(58, y + TOUCH_DROP_OFFSET_Y) : Math.max(58, y);
+    const clampedX = Math.max(96, Math.min(window.innerWidth - 96, x));
+    els.dragGhost.style.left = `${clampedX}px`;
+    els.dragGhost.style.top = `${anchorY}px`;
+  }
+
   const resizeState = {
     active: false,
     edge: null, // 'top' | 'bottom'
     taskId: null,
     blockEl: null,
+    isTouch: false,
     startY: 0,
     initialStart: 0,
     fixedEnd: 0,
@@ -1556,7 +1668,7 @@
     lastSnapped: null
   };
 
-  function startTileResize(edge, taskId, blockEl, clientX, clientY) {
+  function startTileResize(edge, taskId, blockEl, clientX, clientY, isTouch = false) {
     const task = state.tasks.find((t) => t.id === taskId);
     if (!task || task.startMinutes === null) return;
 
@@ -1568,6 +1680,7 @@
     resizeState.edge = edge;
     resizeState.taskId = taskId;
     resizeState.blockEl = blockEl;
+    resizeState.isTouch = isTouch;
     resizeState.startY = clientY;
     resizeState.initialStart = task.startMinutes;
     resizeState.fixedEnd = task.startMinutes + dur;
@@ -1587,8 +1700,7 @@
       <div class="drag-ghost-title">${escapeHtml(task.title)}</div>
       <div class="drag-ghost-target" id="dragGhostTarget">${sStr} – ${eStr} (${formatDurationLabel(dur)})</div>
     `;
-    els.dragGhost.style.left = `${clientX}px`;
-    els.dragGhost.style.top = `${clientY}px`;
+    positionDragGhost(clientX, clientY, isTouch);
     els.dragGhost.classList.remove('hidden');
   }
 
@@ -1642,8 +1754,7 @@
       timeEl.textContent = state.ui.calMode === 'week' ? sStr : `${sStr}–${eStr}`;
     }
 
-    els.dragGhost.style.left = `${clientX}px`;
-    els.dragGhost.style.top = `${clientY}px`;
+    positionDragGhost(clientX, clientY, resizeState.isTouch);
     const targetEl = document.getElementById('dragGhostTarget');
     if (targetEl) targetEl.textContent = label;
   }
@@ -1669,7 +1780,7 @@
     resizeState.blockEl = null;
     resizeState.taskId = null;
 
-    renderCalendar();
+    renderAll();
     setTimeout(() => { drag.suppressNextClick = false; }, 120);
   }
 
@@ -1680,6 +1791,7 @@
   const drag = {
     pending: false,
     active: false,
+    isTouch: false,
     taskId: null,
     dragSource: 'sheet', // 'calendar' | 'sheet'
     sourceEl: null,
@@ -1687,12 +1799,14 @@
     startY: 0,
     currentX: 0,
     currentY: 0,
+    targetY: 0,
     holdTimer: null,
     monthOpenHoverTimer: null,
     autoScrollRaf: null,
     suppressNextClick: false,
     hoveredMonthCell: null,
     hoveredSlot: null,
+    hoveredDayDrop: null,  // { startMinutes }
     hoveredWeekDrop: null, // { dateStr, startMinutes }
     hoveredBottomSheetRemove: false
   };
@@ -1706,7 +1820,17 @@
       drag.hoveredSlot.classList.remove('is-drop-target');
       drag.hoveredSlot = null;
     }
-    document.querySelectorAll('.week-drop-highlight').forEach((el) => el.classList.add('hidden'));
+    const dayHighlight = document.getElementById('dayDropHighlight');
+    if (dayHighlight) {
+      dayHighlight.classList.add('hidden');
+      dayHighlight.innerHTML = '';
+    }
+    drag.hoveredDayDrop = null;
+
+    document.querySelectorAll('.week-drop-highlight').forEach((el) => {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+    });
     drag.hoveredWeekDrop = null;
 
     if (drag.hoveredBottomSheetRemove) {
@@ -1743,17 +1867,22 @@
   function updateDragPosition(x, y) {
     drag.currentX = x;
     drag.currentY = y;
-    els.dragGhost.style.left = `${x}px`;
-    els.dragGhost.style.top = `${y}px`;
+    const targetY = drag.isTouch ? Math.max(8, y + TOUCH_DROP_OFFSET_Y) : y;
+    drag.targetY = targetY;
 
-    const elUnder = document.elementFromPoint(x, y);
+    positionDragGhost(x, y, drag.isTouch);
+
+    const elUnder = document.elementFromPoint(x, targetY);
+    const elUnderFinger = drag.isTouch ? document.elementFromPoint(x, y) : elUnder;
     const targetLabelEl = document.getElementById('dragGhostTarget');
 
     const monthCell = elUnder ? elUnder.closest('.month-day-cell[data-month-date]') : null;
+    const dayGridEl = elUnder ? elUnder.closest('.day-timeline-grid') : null;
     const slotEl = elUnder ? elUnder.closest('.timeline-slot[data-slot-minutes]') : null;
     const weekColEl = elUnder ? elUnder.closest('.week-day-col[data-week-date]') : null;
     const monthToggleEl = elUnder ? elUnder.closest('#calMonthToggleBtn') : null;
-    const bottomSheetEl = elUnder ? elUnder.closest('#calBottomSheet') : null;
+    const bottomSheetEl = (elUnder && elUnder.closest('#calBottomSheet')) ||
+                          (elUnderFinger && elUnderFinger.closest('#calBottomSheet'));
 
     if (drag.hoveredMonthCell && drag.hoveredMonthCell !== monthCell) {
       drag.hoveredMonthCell.classList.remove('is-drop-target');
@@ -1763,7 +1892,17 @@
       drag.hoveredSlot.classList.remove('is-drop-target');
       drag.hoveredSlot = null;
     }
-    document.querySelectorAll('.week-drop-highlight').forEach((el) => el.classList.add('hidden'));
+    const dayHighlight = document.getElementById('dayDropHighlight');
+    if (dayHighlight) {
+      dayHighlight.classList.add('hidden');
+      dayHighlight.innerHTML = '';
+    }
+    drag.hoveredDayDrop = null;
+
+    document.querySelectorAll('.week-drop-highlight').forEach((el) => {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+    });
     drag.hoveredWeekDrop = null;
 
     // 1. Ziehen aus dem Kalender nach unten in den Aufgabenbereich (#calBottomSheet) -> ohne Dialog entfernen!
@@ -1809,10 +1948,10 @@
       return;
     }
 
-    // 4. Wochenansicht-Spalte als Ziel (15-Minuten-Raster)
+    // 4. Wochenansicht-Spalte als Ziel (15-Minuten-Raster, oberhalb der Fingerspitze)
     if (weekColEl) {
       const rect = weekColEl.getBoundingClientRect();
-      const relY = Math.max(0, Math.min(rect.height - 8, y - rect.top));
+      const relY = Math.max(0, Math.min(rect.height - 8, targetY - rect.top));
       const pxPerMin = WEEK_HOUR_HEIGHT_PX / 60;
       const task = state.tasks.find((t) => t.id === drag.taskId);
       const dur = task ? (task.duration || 30) : 30;
@@ -1826,6 +1965,7 @@
       if (highlight) {
         highlight.style.top = `${(snappedMins - TIMELINE_START_HOUR * 60) * pxPerMin}px`;
         highlight.style.height = `${Math.max(20, dur * pxPerMin - 2)}px`;
+        highlight.innerHTML = `<span class="drop-preview-time">${minutesToTimeStr(snappedMins)}</span>`;
         highlight.classList.remove('hidden');
       }
       if (targetLabelEl) {
@@ -1834,13 +1974,35 @@
       return;
     }
 
-    // 5. Tagesansicht-Zeitslot als Ziel
-    if (slotEl) {
-      slotEl.classList.add('is-drop-target');
-      drag.hoveredSlot = slotEl;
-      const mins = Number(slotEl.getAttribute('data-slot-minutes'));
+    // 5. Tagesansicht-Stundenplan als Ziel (15-Minuten-Raster + klare Vorschau-Kachel oberhalb des Fingers)
+    if (dayGridEl || slotEl) {
+      if (slotEl) {
+        slotEl.classList.add('is-drop-target');
+        drag.hoveredSlot = slotEl;
+      }
+      const grid = dayGridEl || slotEl.closest('.day-timeline-grid');
+      const task = state.tasks.find((t) => t.id === drag.taskId);
+      const dur = task ? (task.duration || 30) : 30;
+      const pxPerMin = SLOT_HEIGHT_PX / SLOT_MINUTES;
+      let snappedMins = slotEl ? Number(slotEl.getAttribute('data-slot-minutes')) : TIMELINE_START_HOUR * 60;
+
+      if (grid) {
+        const rect = grid.getBoundingClientRect();
+        const relY = Math.max(0, targetY - rect.top - 8);
+        const rawMins = TIMELINE_START_HOUR * 60 + relY / pxPerMin;
+        const maxStart = TIMELINE_END_HOUR * 60 - dur;
+        snappedMins = Math.max(TIMELINE_START_HOUR * 60, Math.min(maxStart, Math.round(rawMins / 15) * 15));
+      }
+
+      drag.hoveredDayDrop = { startMinutes: snappedMins };
+      if (dayHighlight) {
+        dayHighlight.style.top = `${(snappedMins - TIMELINE_START_HOUR * 60) * pxPerMin}px`;
+        dayHighlight.style.height = `${Math.max(28, dur * pxPerMin - 2)}px`;
+        dayHighlight.innerHTML = `<span class="drop-preview-time">${minutesToTimeStr(snappedMins)}–${minutesToTimeStr(snappedMins + dur)}</span>`;
+        dayHighlight.classList.remove('hidden');
+      }
       if (targetLabelEl) {
-        targetLabelEl.textContent = `→ ${minutesToTimeStr(mins)} Uhr einplanen`;
+        targetLabelEl.textContent = `→ ${minutesToTimeStr(snappedMins)} Uhr einplanen`;
       }
       return;
     }
@@ -1855,10 +2017,11 @@
   function runAutoScrollLoop() {
     if (!drag.active) return;
     const rect = els.calDayScroll.getBoundingClientRect();
-    const edge = 44;
-    if (drag.currentY > rect.top && drag.currentY < rect.top + edge) {
+    const edge = 52;
+    const probeY = drag.targetY || drag.currentY;
+    if (probeY > rect.top && probeY < rect.top + edge) {
       els.calDayScroll.scrollTop -= 8;
-    } else if (drag.currentY < rect.bottom && drag.currentY > rect.bottom - edge) {
+    } else if (probeY < rect.bottom && probeY > rect.bottom - edge) {
       els.calDayScroll.scrollTop += 8;
     }
     drag.autoScrollRaf = requestAnimationFrame(runAutoScrollLoop);
@@ -1887,7 +2050,7 @@
             task.manualMyDayDate = null;
           }
           saveState();
-          renderCalendar();
+          renderAll();
           showToast(`„${task.title}“ aus Kalender entfernt`);
         } else if (drag.hoveredMonthCell) {
           const targetDate = drag.hoveredMonthCell.getAttribute('data-month-date');
@@ -1896,7 +2059,7 @@
             task.scheduledDate = targetDate;
           }
           saveState();
-          renderCalendar();
+          renderAll();
           showToast(`„${task.title}“ auf ${formatShortDateDE(targetDate)} geplant`);
         } else if (drag.hoveredWeekDrop) {
           const { dateStr, startMinutes } = drag.hoveredWeekDrop;
@@ -1904,15 +2067,15 @@
           task.startMinutes = startMinutes;
           task.dueDate = dateStr;
           saveState();
-          renderCalendar();
+          renderAll();
           showToast(`„${task.title}“ am ${formatShortDateDE(dateStr)} um ${minutesToTimeStr(startMinutes)} Uhr eingeplant`);
-        } else if (drag.hoveredSlot) {
-          const slotMins = Number(drag.hoveredSlot.getAttribute('data-slot-minutes'));
+        } else if (drag.hoveredDayDrop) {
+          const slotMins = drag.hoveredDayDrop.startMinutes;
           task.scheduledDate = state.ui.selectedCalDate;
           task.startMinutes = slotMins;
           task.dueDate = state.ui.selectedCalDate;
           saveState();
-          renderCalendar();
+          renderAll();
           showToast(`„${task.title}“ um ${minutesToTimeStr(slotMins)} Uhr eingeplant`);
         }
       }
@@ -1932,6 +2095,9 @@
   function initDragAndDrop() {
     els.calendarView.addEventListener('pointerdown', (e) => {
       if (e.button !== undefined && e.button !== 0) return;
+      if (e.target.closest('[data-cal-check]') || e.target.closest('[data-toggle-day-strip]')) return;
+
+      const isTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
 
       // 1. Prüfe zuerst Resize-Handles oben/unten an den Timebox-Kacheln
       const resizeTop = e.target.closest('[data-resize-top]');
@@ -1940,7 +2106,7 @@
         e.stopPropagation();
         const taskId = resizeTop.getAttribute('data-resize-top');
         const blockEl = resizeTop.closest('.timebox-block');
-        startTileResize('top', taskId, blockEl, e.clientX, e.clientY);
+        startTileResize('top', taskId, blockEl, e.clientX, e.clientY, isTouch);
         return;
       }
 
@@ -1950,7 +2116,7 @@
         e.stopPropagation();
         const taskId = resizeBottom.getAttribute('data-resize-bottom');
         const blockEl = resizeBottom.closest('.timebox-block');
-        startTileResize('bottom', taskId, blockEl, e.clientX, e.clientY);
+        startTileResize('bottom', taskId, blockEl, e.clientX, e.clientY, isTouch);
         return;
       }
 
@@ -1961,6 +2127,7 @@
 
       const taskId = draggable.getAttribute('data-task-id');
       const dragSource = draggable.getAttribute('data-drag-source') || 'sheet';
+      drag.isTouch = isTouch;
       drag.startX = e.clientX;
       drag.startY = e.clientY;
       drag.taskId = taskId;
@@ -2160,6 +2327,155 @@
     els.pomoRingProgress.style.strokeDashoffset = String(offset);
   }
 
+  const pomoPicker = {
+    open: false,
+    filter: { type: 'all', listId: null, sublistId: null }
+  };
+
+  function setPomoPickerOpen(open) {
+    pomoPicker.open = Boolean(open);
+    els.pomoTaskPickerPanel.classList.toggle('hidden', !pomoPicker.open);
+    els.pomoTaskPickerBtn.classList.toggle('open', pomoPicker.open);
+    els.pomoTaskPickerBtn.setAttribute('aria-expanded', String(pomoPicker.open));
+    if (pomoPicker.open) {
+      renderPomoTaskPicker();
+    }
+  }
+
+  function renderPomoTaskPicker() {
+    const p = state.ui.pomo;
+    const pf = pomoPicker.filter;
+    const activeMainId = (pf.type === 'main' || pf.type === 'sub') ? pf.listId : null;
+
+    // 1. Hauptlisten-Filter
+    const filterPills = [
+      { type: 'all', listId: null, label: 'Alle' },
+      { type: 'myday', listId: null, label: '☀️ Mein Tag' }
+    ];
+    state.lists.forEach((l) => {
+      filterPills.push({ type: 'main', listId: l.id, label: l.name, color: l.color });
+    });
+
+    els.pomoPickerFilterBar.innerHTML = filterPills.map((item) => {
+      const isActive = item.type === 'main' ? activeMainId === item.listId : pf.type === item.type;
+      return `
+        <button type="button" class="pomo-filter-pill ${isActive ? 'active' : ''}"
+                data-pomo-filter="${item.type}|${item.listId || ''}">
+          ${item.color ? `<span class="origin-dot" style="background:${item.color}"></span>` : ''}
+          <span>${escapeHtml(item.label)}</span>
+        </button>
+      `;
+    }).join('');
+
+    // 2. Unterlisten-Filter (wenn eine Hauptliste mit Unterlisten aktiv ist)
+    const activeMainList = activeMainId ? getListById(activeMainId) : null;
+    if (activeMainList && activeMainList.sublists && activeMainList.sublists.length > 0) {
+      els.pomoPickerSubfilterBar.classList.remove('hidden');
+      els.pomoPickerSubfilterBar.innerHTML =
+        `<button type="button" class="pomo-subfilter-pill ${pf.type === 'main' ? 'active' : ''}"
+                 data-pomo-sub="${activeMainList.id}|">Alle</button>` +
+        activeMainList.sublists.map((sub) => `
+          <button type="button" class="pomo-subfilter-pill ${pf.type === 'sub' && pf.sublistId === sub.id ? 'active' : ''}"
+                  data-pomo-sub="${activeMainList.id}|${sub.id}">↳ ${escapeHtml(sub.name)}</button>
+        `).join('');
+    } else {
+      els.pomoPickerSubfilterBar.classList.add('hidden');
+    }
+
+    // 3. Offene Aufgaben hierarchisch nach Hauptliste & Unterliste darstellen
+    const filteredTasks = getTasksForFilter(
+      { type: pf.type, listId: pf.listId, sublistId: pf.sublistId || null },
+      false
+    );
+
+    let listHtml = '';
+    if (p.taskId) {
+      listHtml += `
+        <button type="button" class="pomo-task-option pomo-task-option-clear" data-pomo-pick="">
+          <span>✕ Auswahl aufheben</span>
+        </button>
+      `;
+    }
+
+    if (!filteredTasks.length) {
+      listHtml += `<div class="pomo-picker-empty">Keine offenen Aufgaben in dieser Liste.</div>`;
+      els.pomoPickerList.innerHTML = listHtml;
+      return;
+    }
+
+    function renderOptionRow(task, indented) {
+      const isSelected = p.taskId === task.id;
+      const metaParts = [];
+      if (task.dueDate) metaParts.push(formatShortDateDE(task.dueDate));
+      if (task.scheduledDate && task.startMinutes !== null) metaParts.push(minutesToTimeStr(task.startMinutes));
+      const metaStr = metaParts.join(' · ');
+
+      return `
+        <button type="button" class="pomo-task-option ${indented ? 'is-indented' : ''} ${isSelected ? 'selected' : ''}"
+                data-pomo-pick="${task.id}">
+          <span class="pomo-task-option-title">${escapeHtml(task.title)}</span>
+          ${metaStr ? `<span class="pomo-task-option-meta">${escapeHtml(metaStr)}</span>` : ''}
+          ${isSelected ? `<span class="pomo-task-option-check" aria-hidden="true">✓</span>` : ''}
+        </button>
+      `;
+    }
+
+    if (pf.type === 'sub') {
+      listHtml += filteredTasks.map((t) => renderOptionRow(t, false)).join('');
+    } else {
+      const listsToRender = pf.type === 'main' && activeMainList
+        ? [activeMainList]
+        : state.lists;
+
+      const handledIds = new Set();
+
+      listsToRender.forEach((list) => {
+        const tasksInList = filteredTasks.filter((t) => t.listId === list.id);
+        if (!tasksInList.length) return;
+
+        if (pf.type !== 'main') {
+          listHtml += `
+            <div class="pomo-group-header">
+              <span class="origin-dot" style="background:${list.color}"></span>
+              <span>${escapeHtml(list.name)}</span>
+            </div>
+          `;
+        }
+
+        const directTasks = tasksInList.filter((t) => !t.sublistId);
+        directTasks.forEach((t) => {
+          handledIds.add(t.id);
+          listHtml += renderOptionRow(t, false);
+        });
+
+        (list.sublists || []).forEach((sub) => {
+          const subTasks = tasksInList.filter((t) => t.sublistId === sub.id);
+          if (!subTasks.length) return;
+          listHtml += `<div class="pomo-subgroup-header">↳ ${escapeHtml(sub.name)}</div>`;
+          subTasks.forEach((t) => {
+            handledIds.add(t.id);
+            listHtml += renderOptionRow(t, true);
+          });
+        });
+
+        tasksInList.forEach((t) => {
+          if (!handledIds.has(t.id)) {
+            handledIds.add(t.id);
+            listHtml += renderOptionRow(t, false);
+          }
+        });
+      });
+
+      const orphans = filteredTasks.filter((t) => !handledIds.has(t.id));
+      if (orphans.length) {
+        listHtml += `<div class="pomo-group-header"><span>Sonstige</span></div>`;
+        orphans.forEach((t) => { listHtml += renderOptionRow(t, false); });
+      }
+    }
+
+    els.pomoPickerList.innerHTML = listHtml;
+  }
+
   function renderPomodoroView() {
     const p = state.ui.pomo;
     const today = getLocalDateStr();
@@ -2183,22 +2499,31 @@
     els.pomoShortMins.value = p.shortMins || 5;
     els.pomoLongMins.value = p.longMins || 15;
 
-    // Offene Aufgaben in Auswahl laden
     const openTasks = state.tasks.filter((t) => !t.completed);
-    let opts = `<option value="">— Keine Aufgabe verknüpft —</option>`;
-    openTasks.forEach((t) => {
-      const list = getListById(t.listId);
-      const prefix = list ? `[${list.name}] ` : '';
-      opts += `<option value="${t.id}">${escapeHtml(prefix + t.title)}</option>`;
-    });
-    els.pomoTaskSelect.innerHTML = opts;
-    if (p.taskId && openTasks.some((t) => t.id === p.taskId)) {
-      els.pomoTaskSelect.value = p.taskId;
+    const selectedTask = p.taskId ? openTasks.find((t) => t.id === p.taskId) : null;
+
+    if (selectedTask) {
+      const list = getListById(selectedTask.listId);
+      const sub = getSublistInfo(selectedTask.listId, selectedTask.sublistId);
+      const pathText = list ? (sub ? `${list.name} › ${sub.name}` : list.name) : '';
+      els.pomoPickerSelected.innerHTML = `
+        <span class="pomo-picker-sel-title">${escapeHtml(selectedTask.title)}</span>
+        ${pathText ? `
+          <span class="pomo-picker-sel-path">
+            <span class="origin-dot" style="background:${list.color}"></span>
+            <span>${escapeHtml(pathText)}</span>
+          </span>
+        ` : ''}
+      `;
       els.pomoCompleteTaskBtn.classList.remove('hidden');
     } else {
       p.taskId = '';
-      els.pomoTaskSelect.value = '';
+      els.pomoPickerSelected.innerHTML = `<span class="pomo-picker-placeholder">Aufgabe aus Listen wählen…</span>`;
       els.pomoCompleteTaskBtn.classList.add('hidden');
+    }
+
+    if (pomoPicker.open) {
+      renderPomoTaskPicker();
     }
 
     updatePomoClockUI();
@@ -2300,13 +2625,9 @@
   }
 
   function renderAll() {
-    if (state.ui.activeView === 'tasks') {
-      renderTasksView();
-    } else if (state.ui.activeView === 'calendar') {
-      renderCalendar();
-    } else {
-      renderPomodoroView();
-    }
+    renderTasksView();
+    renderCalendar();
+    renderPomodoroView();
   }
 
   // =========================================================================
@@ -2489,7 +2810,7 @@
 
       els.quickAddInput.value = '';
       saveState();
-      renderTasksView();
+      renderAll();
     });
 
     // Aufgabenliste Klicks
@@ -2504,7 +2825,7 @@
         if (task) {
           task.completed = !task.completed;
           saveState();
-          renderTasksView();
+          renderAll();
         }
         return;
       }
@@ -2601,7 +2922,85 @@
       scrollTimelineToDefault();
     });
 
+    // Kalender: '+' Schnell-Eingabe für Mein Tag
+    function setCalQuickAddOpen(open) {
+      els.calQuickAddBar.classList.toggle('hidden', !open);
+      els.calQuickAddBtn.classList.toggle('active', open);
+      els.calQuickAddBtn.setAttribute('aria-expanded', String(open));
+      if (open) {
+        setTimeout(() => els.calQuickAddInput.focus(), 20);
+      } else {
+        els.calQuickAddInput.value = '';
+      }
+    }
+
+    els.calQuickAddBtn.addEventListener('click', () => {
+      const isOpen = !els.calQuickAddBar.classList.contains('hidden');
+      setCalQuickAddOpen(!isOpen);
+    });
+
+    els.calQuickAddCloseBtn.addEventListener('click', () => setCalQuickAddOpen(false));
+
+    els.calQuickAddInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') setCalQuickAddOpen(false);
+    });
+
+    els.calQuickAddBar.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const title = els.calQuickAddInput.value.trim();
+      if (!title) return;
+
+      const today = getLocalDateStr();
+      const defaultListId = state.lists[0] ? state.lists[0].id : null;
+
+      state.tasks.unshift({
+        id: uid(),
+        title,
+        notes: '',
+        completed: false,
+        listId: defaultListId,
+        sublistId: null,
+        dueDate: null,
+        manualMyDayDate: today,
+        scheduledDate: null,
+        startMinutes: null,
+        duration: 30,
+        createdAt: Date.now()
+      });
+
+      saveState();
+      setCalQuickAddOpen(false);
+      renderAll();
+      showToast('☀️ Zu „Mein Tag“ hinzugefügt');
+    });
+
     els.calendarView.addEventListener('click', (e) => {
+      // Kleiner Pfeil zum Ein-/Ausblenden der Tagesaufgaben-Leiste
+      const stripToggle = e.target.closest('[data-toggle-day-strip]');
+      if (stripToggle) {
+        e.stopPropagation();
+        state.ui.calDayStripCollapsed = !state.ui.calDayStripCollapsed;
+        saveState();
+        renderCalDayStrip();
+        return;
+      }
+
+      // Aufgabe direkt im Kalender abhaken (Leiste, Zeitblock oder Aufgaben-Sheet)
+      const checkBtn = e.target.closest('[data-cal-check]');
+      if (checkBtn) {
+        e.stopPropagation();
+        const id = checkBtn.getAttribute('data-cal-check');
+        const task = state.tasks.find((t) => t.id === id);
+        if (task) {
+          task.completed = !task.completed;
+          if (navigator.vibrate) navigator.vibrate(10);
+          saveState();
+          renderAll();
+          showToast(task.completed ? `✓ „${task.title}“ erledigt` : `„${task.title}“ wieder offen`);
+        }
+        return;
+      }
+
       if (drag.suppressNextClick) return;
       if (e.target.closest('[data-drag-grip]') || e.target.closest('.resize-handle-top') || e.target.closest('.resize-handle-bottom')) return;
       const taskEl = e.target.closest('.draggable-task[data-task-id]');
@@ -2646,10 +3045,44 @@
     els.pomoResetBtn.addEventListener('click', resetPomoTimer);
     els.pomoSkipBtn.addEventListener('click', () => handlePomoPhaseComplete(true));
 
-    els.pomoTaskSelect.addEventListener('change', () => {
-      state.ui.pomo.taskId = els.pomoTaskSelect.value || '';
+    els.pomoTaskPickerBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      setPomoPickerOpen(!pomoPicker.open);
+    });
+
+    els.pomoPickerFilterBar.addEventListener('click', (e) => {
+      const pill = e.target.closest('[data-pomo-filter]');
+      if (!pill) return;
+      const [type, listId] = pill.getAttribute('data-pomo-filter').split('|');
+      pomoPicker.filter = { type, listId: listId || null, sublistId: null };
+      renderPomoTaskPicker();
+    });
+
+    els.pomoPickerSubfilterBar.addEventListener('click', (e) => {
+      const pill = e.target.closest('[data-pomo-sub]');
+      if (!pill) return;
+      const [listId, sublistId] = pill.getAttribute('data-pomo-sub').split('|');
+      if (sublistId) {
+        pomoPicker.filter = { type: 'sub', listId, sublistId };
+      } else {
+        pomoPicker.filter = { type: 'main', listId, sublistId: null };
+      }
+      renderPomoTaskPicker();
+    });
+
+    els.pomoPickerList.addEventListener('click', (e) => {
+      const opt = e.target.closest('[data-pomo-pick]');
+      if (!opt) return;
+      state.ui.pomo.taskId = opt.getAttribute('data-pomo-pick') || '';
       saveState();
-      els.pomoCompleteTaskBtn.classList.toggle('hidden', !state.ui.pomo.taskId);
+      setPomoPickerOpen(false);
+      renderPomodoroView();
+    });
+
+    document.addEventListener('click', (e) => {
+      if (pomoPicker.open && !e.target.closest('.pomo-task-box')) {
+        setPomoPickerOpen(false);
+      }
     });
 
     els.pomoCompleteTaskBtn.addEventListener('click', () => {
@@ -2660,7 +3093,7 @@
         task.completed = true;
         state.ui.pomo.taskId = '';
         saveState();
-        renderPomodoroView();
+        renderAll();
         showToast(`✓ „${task.title}“ abgehakt`);
       }
     });
@@ -2959,5 +3392,8 @@
   pomoRuntime.totalSec = initialDur;
   pomoRuntime.remainingSec = initialDur;
 
-  setActiveView(state.ui.activeView || 'tasks');
+  renderAll();
+  applyBottomSheetHeight(false);
+  scrollTimelineToDefault();
+  setActiveView(state.ui.activeView || 'tasks', { animate: false });
 })();

@@ -50,6 +50,7 @@
 
     <!-- Wisch-Bereich für Wechsel zwischen Aufgaben <-> Kalender <-> Pomodoro -->
     <div id="mainSwipeArea" class="main-swipe-area">
+      <div id="viewsTrack" class="views-track">
       <!-- VIEW 1: AUFGABEN & LISTEN -->
       <main id="tasksView" class="view active tasks-layout">
         <!-- Desktop Sidebar -->
@@ -147,8 +148,16 @@
               <button type="button" id="calModeDayBtn" class="cal-mode-btn" data-cal-mode="day">Tag</button>
             </div>
             <button id="calTodayBtn" class="cal-today-btn">Heute</button>
+            <button type="button" id="calQuickAddBtn" class="cal-quick-add-btn" aria-label="Neue Aufgabe zu Mein Tag hinzufügen" aria-expanded="false" aria-controls="calQuickAddBar" title="Neue Aufgabe zu Mein Tag">+</button>
           </div>
         </div>
+
+        <!-- Minimalistische Schnell-Eingabe für Mein Tag im Kalender -->
+        <form id="calQuickAddBar" class="cal-quick-add-bar hidden no-swipe" autocomplete="off">
+          <input type="text" id="calQuickAddInput" class="cal-quick-add-input" placeholder="Neue Aufgabe für Mein Tag…" aria-label="Neue Aufgabe für Mein Tag" required />
+          <button type="submit" class="cal-quick-add-submit" aria-label="Hinzufügen">+</button>
+          <button type="button" id="calQuickAddCloseBtn" class="cal-quick-add-close" aria-label="Schließen">✕</button>
+        </form>
 
         <!-- Herunterklappbare Monatsansicht -->
         <div id="calMonthDrawer" class="cal-month-drawer" aria-hidden="true">
@@ -237,10 +246,20 @@
             </div>
 
             <div class="pomo-task-box">
-              <label for="pomoTaskSelect">Aktuelle Fokus-Aufgabe (optional)</label>
+              <label>Aktuelle Fokus-Aufgabe (optional)</label>
               <div class="pomo-task-row">
-                <select id="pomoTaskSelect"></select>
+                <button type="button" id="pomoTaskPickerBtn" class="pomo-picker-trigger" aria-expanded="false" aria-controls="pomoTaskPickerPanel">
+                  <span id="pomoPickerSelected" class="pomo-picker-selected">
+                    <span class="pomo-picker-placeholder">Aufgabe aus Listen wählen…</span>
+                  </span>
+                  <span id="pomoPickerChevron" class="pomo-picker-chevron" aria-hidden="true">▾</span>
+                </button>
                 <button type="button" id="pomoCompleteTaskBtn" class="btn btn-secondary hidden" title="Ausgewählte Aufgabe als erledigt abhaken">✓ Erledigt</button>
+              </div>
+              <div id="pomoTaskPickerPanel" class="pomo-picker-panel hidden no-swipe" role="region" aria-label="Fokus-Aufgabe auswählen">
+                <div id="pomoPickerFilterBar" class="pomo-picker-filters no-swipe"></div>
+                <div id="pomoPickerSubfilterBar" class="pomo-picker-subfilters no-swipe hidden"></div>
+                <div id="pomoPickerList" class="pomo-picker-list"></div>
               </div>
             </div>
 
@@ -261,6 +280,7 @@
           </div>
         </div>
       </main>
+      </div>
     </div>
   </div>
 

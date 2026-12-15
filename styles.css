@@ -218,39 +218,33 @@ button {
 .main-swipe-area {
   flex: 1;
   min-height: 0;
-  display: flex;
+  display: block;
   overflow: hidden;
   position: relative;
 }
 
-.view {
-  display: none;
-  flex: 1;
-  min-height: 0;
-  width: 100%;
-  overflow: hidden;
-}
-
-.view.active {
+.views-track {
   display: flex;
+  width: 300%;
+  height: 100%;
+  min-height: 0;
+  will-change: transform;
+  transition: transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-@keyframes slideFromRight {
-  from { opacity: 0.55; transform: translateX(28px); }
-  to { opacity: 1; transform: translateX(0); }
+.views-track.is-dragging,
+.views-track.no-transition {
+  transition: none !important;
 }
 
-@keyframes slideFromLeft {
-  from { opacity: 0.55; transform: translateX(-28px); }
-  to { opacity: 1; transform: translateX(0); }
-}
-
-.anim-slide-right {
-  animation: slideFromRight 0.2s ease-out;
-}
-
-.anim-slide-left {
-  animation: slideFromLeft 0.2s ease-out;
+.views-track > .view {
+  display: flex;
+  flex: 0 0 33.333333%;
+  width: 33.333333%;
+  min-width: 0;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
 }
 
 /* ==========================================================================
@@ -2015,15 +2009,28 @@ button {
   z-index: 9999;
   pointer-events: none;
   background: var(--surface);
-  border: 2px solid var(--primary);
+  border: 1.5px solid var(--primary);
   border-radius: 11px;
-  padding: 8px 12px;
+  padding: 7px 11px;
   box-shadow: var(--shadow-lg);
-  max-width: 265px;
-  transform: translate(-50%, -75%) scale(1.03);
+  max-width: 250px;
+  transform: translate(-50%, calc(-100% - 14px)) scale(1.02);
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+.drag-ghost::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+  transform: translateX(-50%);
 }
 
 .drag-ghost-title {
@@ -2309,6 +2316,476 @@ button {
 }
 
 /* ==========================================================================
+   Minimalist Enhancements: Calendar Quick-Add, Collapsible Strip,
+   Calendar Checkboxes, Drag Preview & Pomodoro List/Sublist Picker
+   ========================================================================== */
+
+/* Calendar Header '+' Quick-Add Button & Inline Bar */
+.cal-quick-add-btn {
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--primary-border);
+  border-radius: 8px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.14s, color 0.14s, border-color 0.14s, transform 0.14s;
+}
+
+.cal-quick-add-btn:hover,
+.cal-quick-add-btn.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.cal-quick-add-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 10px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  z-index: 19;
+}
+
+.cal-quick-add-input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border-strong);
+  background: var(--bg);
+  border-radius: 9px;
+  padding: 7px 10px;
+  font-size: 13.5px;
+  outline: none;
+}
+
+.cal-quick-add-input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.cal-quick-add-submit {
+  width: 34px;
+  height: 34px;
+  border: none;
+  border-radius: 9px;
+  background: var(--primary);
+  color: #ffffff;
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cal-quick-add-submit:hover {
+  background: var(--primary-hover);
+}
+
+.cal-quick-add-close {
+  width: 30px;
+  height: 30px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 14px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.cal-quick-add-close:hover {
+  background: var(--surface-alt);
+  color: var(--text);
+}
+
+/* Collapsible Day Strip ("Aufgaben fällig am ...") */
+.cal-day-tasks-strip.is-collapsed {
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+.cal-day-tasks-strip.is-collapsed .day-strip-header {
+  margin-bottom: 0;
+}
+
+.cal-day-tasks-strip.is-collapsed .day-strip-body {
+  display: none;
+}
+
+.day-strip-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: none;
+  background: transparent;
+  padding: 1px 4px 1px 0;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  text-align: left;
+  border-radius: 6px;
+  transition: color 0.14s;
+}
+
+.day-strip-toggle-btn:hover {
+  color: var(--text);
+}
+
+.day-strip-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  font-size: 11px;
+  color: var(--text-muted);
+  transition: transform 0.2s ease;
+}
+
+.cal-day-tasks-strip.is-collapsed .day-strip-chevron {
+  transform: rotate(-90deg);
+}
+
+/* Minimalist Checkboxes inside Calendar View (Strip, Timeline Tiles, Sheet) */
+.cal-check-btn {
+  width: 17px;
+  height: 17px;
+  min-width: 17px;
+  border-radius: 5px;
+  border: 1.75px solid var(--border-strong);
+  background: var(--surface);
+  color: #ffffff;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.14s, border-color 0.14s, transform 0.12s;
+}
+
+.cal-check-btn:hover {
+  border-color: var(--primary);
+}
+
+.cal-check-btn.checked {
+  background: var(--success);
+  border-color: var(--success);
+}
+
+.cal-check-btn.is-sheet-check {
+  width: 20px;
+  height: 20px;
+  min-width: 20px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.cal-check-btn.is-week-check {
+  width: 13px;
+  height: 13px;
+  min-width: 13px;
+  border-radius: 4px;
+  border-width: 1.5px;
+  font-size: 8.5px;
+  margin-top: 1px;
+}
+
+.tb-week-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+}
+
+/* Crisp Drop Preview in Day & Week Timelines */
+.day-drop-highlight {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  border-radius: 9px;
+  background: var(--primary-soft);
+  border: 2px dashed var(--primary);
+  pointer-events: none;
+  z-index: 22;
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 2px 6px;
+}
+
+.week-drop-highlight {
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding-top: 2px;
+}
+
+.drop-preview-time {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--primary);
+  background: var(--surface);
+  border-radius: 5px;
+  padding: 0 4px;
+  line-height: 1.4;
+  box-shadow: var(--shadow-sm);
+}
+
+/* Minimalist Pomodoro Task Picker (Lists & Sublists) */
+.pomo-picker-trigger {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  padding: 9px 11px;
+  background: var(--bg);
+  color: var(--text);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+}
+
+.pomo-picker-trigger:hover {
+  border-color: var(--primary-border);
+}
+
+.pomo-picker-trigger.open {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.pomo-picker-selected {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.pomo-picker-placeholder {
+  font-size: 13.5px;
+  color: var(--text-muted);
+}
+
+.pomo-picker-sel-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pomo-picker-sel-path {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pomo-picker-chevron {
+  font-size: 12px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+  transition: transform 0.2s ease;
+}
+
+.pomo-picker-trigger.open .pomo-picker-chevron {
+  transform: rotate(180deg);
+}
+
+.pomo-picker-panel {
+  margin-top: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.pomo-picker-filters,
+.pomo-picker-subfilters {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 8px 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  border-bottom: 1px solid var(--border);
+}
+
+.pomo-picker-subfilters {
+  padding: 6px 8px;
+  background: var(--surface);
+}
+
+.pomo-picker-filters::-webkit-scrollbar,
+.pomo-picker-subfilters::-webkit-scrollbar {
+  display: none;
+}
+
+.pomo-filter-pill {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-muted);
+  border-radius: 99px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: background 0.14s, color 0.14s, border-color 0.14s;
+}
+
+.pomo-filter-pill.active {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #ffffff;
+}
+
+.pomo-subfilter-pill {
+  flex-shrink: 0;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text-muted);
+  border-radius: 8px;
+  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pomo-subfilter-pill.active {
+  background: var(--primary-soft);
+  border-color: var(--primary);
+  color: var(--primary);
+}
+
+.pomo-picker-list {
+  max-height: 230px;
+  overflow-y: auto;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.pomo-group-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 6px 2px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  color: var(--text-muted);
+}
+
+.pomo-group-header:first-child {
+  padding-top: 2px;
+}
+
+.pomo-subgroup-header {
+  padding: 4px 6px 2px 14px;
+  font-size: 10.5px;
+  font-weight: 650;
+  color: var(--primary);
+}
+
+.pomo-task-option {
+  width: 100%;
+  border: 1px solid transparent;
+  background: var(--surface);
+  border-radius: 9px;
+  padding: 7px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: left;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.pomo-task-option.is-indented {
+  padding-left: 16px;
+}
+
+.pomo-task-option:hover {
+  border-color: var(--primary-border);
+  background: var(--primary-soft);
+}
+
+.pomo-task-option.selected {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.pomo-task-option-clear {
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  border-radius: 7px;
+  margin-bottom: 2px;
+}
+
+.pomo-task-option-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pomo-task-option-meta {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.pomo-task-option-check {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--primary);
+  flex-shrink: 0;
+}
+
+.pomo-picker-empty {
+  padding: 16px 10px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--text-soft);
+}
+
+/* ==========================================================================
    Responsive Breakpoints
    ========================================================================== */
 
@@ -2352,5 +2829,17 @@ button {
   .cal-today-btn {
     padding: 5px 7px;
     font-size: 11.5px;
+  }
+
+  .cal-header .icon-btn {
+    width: 28px;
+    height: 28px;
+    font-size: 16px;
+  }
+
+  .cal-quick-add-btn {
+    width: 28px;
+    height: 28px;
+    font-size: 17px;
   }
 }
