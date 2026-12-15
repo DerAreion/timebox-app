@@ -678,7 +678,7 @@
     els.themeIconSun.classList.toggle('hidden', !isDark);
     els.themeIconMoon.classList.toggle('hidden', isDark);
     const themeMeta = document.querySelector('meta[name="theme-color"]');
-    if (themeMeta) themeMeta.setAttribute('content', isDark ? '#111827' : '#4f46e5');
+    if (themeMeta) themeMeta.setAttribute('content', isDark ? '#111827' : '#ffffff');
   }
 
   function updateOnlineStatus() {
@@ -865,6 +865,8 @@
   // =========================================================================
 
   let suppressTaskCardClick = false;
+  let tasksReorderActive = false;
+  let cancelTasksReorderHold = null;
 
   function initTaskCardSwipe() {
     let activeWrapper = null;
@@ -876,7 +878,7 @@
     let isHorizontalSwipe = null;
 
     els.tasksListContainer.addEventListener('touchstart', (e) => {
-      if (e.touches.length !== 1) return;
+      if (e.touches.length !== 1 || tasksReorderActive) return;
       if (e.target.closest('[data-toggle-check]') || e.target.closest('[data-task-reorder-grip]')) return;
 
       const wrapper = e.target.closest('.task-swipe-wrapper[data-task-id]');
@@ -893,6 +895,14 @@
 
     els.tasksListContainer.addEventListener('touchmove', (e) => {
       if (!activeWrapper || !activeCard || e.touches.length !== 1) return;
+      if (tasksReorderActive) {
+        activeWrapper.classList.remove('is-swiping');
+        activeCard.style.transform = '';
+        activeWrapper = null;
+        activeCard = null;
+        isHorizontalSwipe = null;
+        return;
+      }
 
       const dx = e.touches[0].clientX - startX;
       const dy = e.touches[0].clientY - startY;
@@ -903,6 +913,7 @@
         if (dx > 8 && Math.abs(dx) > Math.abs(dy) * 1.25) {
           isHorizontalSwipe = true;
           taskCardSwipeActive = true;
+          if (typeof cancelTasksReorderHold === 'function') cancelTasksReorderHold();
           activeWrapper.classList.add('is-swiping');
         } else {
           isHorizontalSwipe = false;
@@ -965,90 +976,185 @@
   }
 
   function initTasksListReorder() {
-    let activeId = null;
-    let sourceWrap = null;
-    let targetWrap = null;
-    let insertAfter = false;
-    let isTouch = false;
+    const tDrag = {
+      pending: false,
+      active: false,
+      isTouch: false,
+      taskId: null,
+      sourceWrap: null,
+      targetWrap: null,
+      insertAfter: false,
+      startX: 0,
+      startY: 0,
+      currentY: 0,
+      holdTimer: null,
+      autoScrollRaf: null
+    };
+
+    const scrollContainer = document.querySelector('.tasks-content-scroll');
 
     function clearIndicator() {
-      if (targetWrap) {
-        targetWrap.classList.remove('drop-before', 'drop-after');
-        targetWrap = null;
+      if (tDrag.targetWrap) {
+        tDrag.targetWrap.classList.remove('drop-before', 'drop-after');
+        tDrag.targetWrap = null;
       }
     }
 
-    els.tasksListContainer.addEventListener('pointerdown', (e) => {
-      const grip = e.target.closest('[data-task-reorder-grip]');
-      if (!grip || (e.button !== undefined && e.button !== 0)) return;
-      e.preventDefault();
-      e.stopPropagation();
+    cancelTasksReorderHold = () => {
+      clearTimeout(tDrag.holdTimer);
+      tDrag.holdTimer = null;
+      if (!tDrag.active) {
+        tDrag.pending = false;
+        tDrag.taskId = null;
+        tDrag.sourceWrap = null;
+      }
+    };
 
-      activeId = grip.getAttribute('data-task-reorder-grip');
-      sourceWrap = grip.closest('.task-swipe-wrapper');
-      isTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
-      const task = state.tasks.find((t) => t.id === activeId);
-      if (!task) { activeId = null; return; }
+    function runTasksAutoScroll() {
+      if (!tDrag.active || !scrollContainer) return;
+      const rect = scrollContainer.getBoundingClientRect();
+      const edge = 56;
+      const probeY = tDrag.isTouch ? Math.max(8, tDrag.currentY + TOUCH_DROP_OFFSET_Y) : tDrag.currentY;
+      if (probeY > rect.top && probeY < rect.top + edge) {
+        scrollContainer.scrollTop -= 8;
+      } else if (probeY < rect.bottom && probeY > rect.bottom - edge) {
+        scrollContainer.scrollTop += 8;
+      }
+      tDrag.autoScrollRaf = requestAnimationFrame(runTasksAutoScroll);
+    }
 
-      suppressTaskCardClick = true;
-      taskCardSwipeActive = true;
-      if (sourceWrap) sourceWrap.classList.add('is-dragging-source');
-      if (navigator.vibrate) navigator.vibrate(12);
+    function updateReorderPosition(x, y) {
+      tDrag.currentY = y;
+      positionDragGhost(x, y, tDrag.isTouch);
 
-      els.dragGhost.innerHTML = `
-        <div class="drag-ghost-title">${escapeHtml(task.title)}</div>
-        <div class="drag-ghost-target">↕ Reihenfolge ändern</div>
-      `;
-      positionDragGhost(e.clientX, e.clientY, isTouch);
-      els.dragGhost.classList.remove('hidden');
-    });
-
-    window.addEventListener('pointermove', (e) => {
-      if (!activeId) return;
-      e.preventDefault();
-      positionDragGhost(e.clientX, e.clientY, isTouch);
-
-      const probeY = isTouch ? Math.max(8, e.clientY + TOUCH_DROP_OFFSET_Y) : e.clientY;
+      const probeY = tDrag.isTouch ? Math.max(8, y + TOUCH_DROP_OFFSET_Y) : y;
       const match = findReorderTarget(
         els.tasksListContainer,
         '.task-swipe-wrapper[data-task-id]',
-        activeId,
+        tDrag.taskId,
         probeY,
         28
       );
 
       clearIndicator();
       if (match) {
-        insertAfter = match.after;
-        targetWrap = match.el;
-        match.el.classList.add(insertAfter ? 'drop-after' : 'drop-before');
+        tDrag.insertAfter = match.after;
+        tDrag.targetWrap = match.el;
+        match.el.classList.add(tDrag.insertAfter ? 'drop-after' : 'drop-before');
+      }
+    }
+
+    function activateTasksReorder(x, y) {
+      const task = state.tasks.find((t) => t.id === tDrag.taskId);
+      if (!task) return;
+
+      tDrag.pending = false;
+      tDrag.active = true;
+      tasksReorderActive = true;
+      suppressTaskCardClick = true;
+      taskCardSwipeActive = true;
+      if (tDrag.sourceWrap) tDrag.sourceWrap.classList.add('is-dragging-source');
+      if (navigator.vibrate) navigator.vibrate(15);
+
+      els.dragGhost.innerHTML = `
+        <div class="drag-ghost-title">${escapeHtml(task.title)}</div>
+        <div class="drag-ghost-target">↕ Reihenfolge ändern</div>
+      `;
+      els.dragGhost.classList.remove('hidden');
+      updateReorderPosition(x, y);
+      runTasksAutoScroll();
+    }
+
+    els.tasksListContainer.addEventListener('pointerdown', (e) => {
+      if (e.button !== undefined && e.button !== 0) return;
+      if (e.target.closest('[data-toggle-check]') || e.target.closest('[data-toggle-sublist]')) return;
+
+      const grip = e.target.closest('[data-task-reorder-grip]');
+      const wrap = e.target.closest('.task-swipe-wrapper[data-task-id]');
+      if (!wrap) return;
+
+      const taskId = wrap.getAttribute('data-task-id');
+      if (!taskId) return;
+
+      const isTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
+      tDrag.isTouch = isTouch;
+      tDrag.startX = e.clientX;
+      tDrag.startY = e.clientY;
+      tDrag.currentY = e.clientY;
+      tDrag.taskId = taskId;
+      tDrag.sourceWrap = wrap;
+      clearTimeout(tDrag.holdTimer);
+      tDrag.holdTimer = null;
+
+      if (grip || e.pointerType === 'mouse') {
+        if (grip) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        tDrag.pending = true;
+      } else {
+        tDrag.pending = false;
+        tDrag.holdTimer = setTimeout(() => {
+          activateTasksReorder(tDrag.startX, tDrag.startY);
+        }, 160);
+      }
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (tDrag.active) {
+        e.preventDefault();
+        updateReorderPosition(e.clientX, e.clientY);
+        return;
+      }
+
+      if (!tDrag.taskId) return;
+      const dist = Math.hypot(e.clientX - tDrag.startX, e.clientY - tDrag.startY);
+      if (tDrag.pending && dist > 5) {
+        activateTasksReorder(e.clientX, e.clientY);
+      } else if (tDrag.holdTimer && dist > 10) {
+        clearTimeout(tDrag.holdTimer);
+        tDrag.holdTimer = null;
+        tDrag.taskId = null;
+        tDrag.sourceWrap = null;
       }
     });
 
     function finishReorder() {
-      if (!activeId) return;
-      if (targetWrap) {
-        const targetId = targetWrap.getAttribute('data-task-id');
-        if (reorderTask(activeId, targetId, insertAfter, state.ui.taskFilter.type)) {
+      clearTimeout(tDrag.holdTimer);
+      tDrag.holdTimer = null;
+      cancelAnimationFrame(tDrag.autoScrollRaf);
+
+      const wasActive = tDrag.active;
+      if (wasActive && tDrag.taskId && tDrag.targetWrap) {
+        const targetId = tDrag.targetWrap.getAttribute('data-task-id');
+        if (reorderTask(tDrag.taskId, targetId, tDrag.insertAfter, state.ui.taskFilter.type)) {
           saveState();
           renderAll();
         }
       }
+
       clearIndicator();
-      if (sourceWrap) sourceWrap.classList.remove('is-dragging-source');
-      els.dragGhost.classList.add('hidden');
-      activeId = null;
-      sourceWrap = null;
-      setTimeout(() => {
-        suppressTaskCardClick = false;
-        taskCardSwipeActive = false;
-      }, 120);
+      if (tDrag.sourceWrap) tDrag.sourceWrap.classList.remove('is-dragging-source');
+      if (wasActive) els.dragGhost.classList.add('hidden');
+
+      tDrag.pending = false;
+      tDrag.active = false;
+      tDrag.taskId = null;
+      tDrag.sourceWrap = null;
+      tasksReorderActive = false;
+
+      if (wasActive) {
+        setTimeout(() => {
+          suppressTaskCardClick = false;
+          taskCardSwipeActive = false;
+        }, 120);
+      }
     }
 
     window.addEventListener('pointerup', finishReorder);
     window.addEventListener('pointercancel', finishReorder);
     window.addEventListener('touchmove', (e) => {
-      if (activeId) e.preventDefault();
+      if (tDrag.active) e.preventDefault();
     }, { passive: false });
   }
 
@@ -1557,7 +1663,7 @@
           const widthPct = (1 / totalCols) * 100;
 
           return `
-            <div class="timebox-block is-week-block draggable-task ${task.completed ? 'completed' : ''}"
+            <div class="timebox-block is-week-block ${height <= 36 ? 'is-compact-block' : ''} draggable-task ${task.completed ? 'completed' : ''}"
                  data-drag-source="calendar"
                  data-task-id="${task.id}"
                  style="top:${top}px; height:${height}px; left:calc(${leftPct}% + 1px); width:calc(${widthPct}% - 2px); border-left-color:${color};">
@@ -1624,7 +1730,7 @@
       const widthPct = (1 / totalCols) * 100;
 
       return `
-        <div class="timebox-block draggable-task ${task.completed ? 'completed' : ''}"
+        <div class="timebox-block ${height <= 36 ? 'is-compact-block' : ''} draggable-task ${task.completed ? 'completed' : ''}"
              data-drag-source="calendar"
              data-task-id="${task.id}"
              style="top:${top}px; height:${height}px; left:calc(${leftPct}% + 2px); width:calc(${widthPct}% - 4px); border-left-color:${color};">
@@ -1848,7 +1954,7 @@
     }
 
     els.sheetHandleBar.addEventListener('pointerdown', (e) => {
-      if (e.target.closest('#sheetToggleBtn')) return;
+      if (e.target.closest('#sheetToggleBtn') || e.target.closest('#calQuickAddBtn')) return;
       e.preventDefault();
       try { els.sheetHandleBar.setPointerCapture(e.pointerId); } catch (_) {}
       onStart(e.clientY, e.pointerId);
@@ -2381,40 +2487,69 @@
   }
 
   function initDragAndDrop() {
+    let pendingResize = null;
+
+    function clearPendingResize() {
+      if (pendingResize) {
+        clearTimeout(pendingResize.longPressTimer);
+        pendingResize = null;
+      }
+    }
+
     els.calendarView.addEventListener('pointerdown', (e) => {
       if (e.button !== undefined && e.button !== 0) return;
       if (e.target.closest('[data-cal-check]') || e.target.closest('[data-toggle-day-strip]')) return;
 
       const isTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
+      clearPendingResize();
 
-      // 1. Prüfe zuerst Resize-Handles oben/unten an den Timebox-Kacheln
+      // 1. Prüfe Resize-Handles oben/unten:
+      //    - Sofortiges vertikales Ziehen -> Dauer/Startzeit anpassen (Resize)
+      //    - Langes Gedrückthalten (~420 ms) -> Kachel verschieben (Drag & Drop), ideal für kleine Kacheln!
       const resizeTop = e.target.closest('[data-resize-top]');
-      if (resizeTop) {
+      const resizeBottom = !resizeTop ? e.target.closest('[data-resize-bottom]') : null;
+      const resizeEl = resizeTop || resizeBottom;
+      if (resizeEl) {
         e.preventDefault();
         e.stopPropagation();
-        const taskId = resizeTop.getAttribute('data-resize-top');
-        const blockEl = resizeTop.closest('.timebox-block');
-        startTileResize('top', taskId, blockEl, e.clientX, e.clientY, isTouch);
+        const edge = resizeTop ? 'top' : 'bottom';
+        const taskId = resizeEl.getAttribute(resizeTop ? 'data-resize-top' : 'data-resize-bottom');
+        const blockEl = resizeEl.closest('.timebox-block');
+        const sx = e.clientX;
+        const sy = e.clientY;
+
+        pendingResize = {
+          edge,
+          taskId,
+          blockEl,
+          startX: sx,
+          startY: sy,
+          isTouch,
+          longPressTimer: setTimeout(() => {
+            if (!pendingResize || pendingResize.taskId !== taskId) return;
+            const pr = pendingResize;
+            pendingResize = null;
+            drag.isTouch = pr.isTouch;
+            drag.startX = pr.startX;
+            drag.startY = pr.startY;
+            drag.taskId = pr.taskId;
+            drag.dragSource = 'calendar';
+            drag.sourceEl = pr.blockEl;
+            if (navigator.vibrate) navigator.vibrate(24);
+            startTaskDrag(pr.taskId, 'calendar', pr.startX, pr.startY);
+          }, 420)
+        };
         return;
       }
 
-      const resizeBottom = e.target.closest('[data-resize-bottom]');
-      if (resizeBottom) {
-        e.preventDefault();
-        e.stopPropagation();
-        const taskId = resizeBottom.getAttribute('data-resize-bottom');
-        const blockEl = resizeBottom.closest('.timebox-block');
-        startTileResize('bottom', taskId, blockEl, e.clientX, e.clientY, isTouch);
-        return;
-      }
-
-      // 2. Prüfe Task-Drag (Griff oder gesamte Aufgabenkarte)
+      // 2. Prüfe Task-Drag (Griff oder gesamte Aufgabenkarte / Kalender-Kachel)
       const grip = e.target.closest('[data-drag-grip]');
       const draggable = e.target.closest('.draggable-task[data-task-id]');
       if (!draggable) return;
 
       const taskId = draggable.getAttribute('data-task-id');
       const dragSource = draggable.getAttribute('data-drag-source') || 'sheet';
+      const isCalendarTile = draggable.classList.contains('timebox-block');
       drag.isTouch = isTouch;
       drag.startX = e.clientX;
       drag.startY = e.clientY;
@@ -2428,9 +2563,10 @@
         drag.pending = true;
       } else {
         drag.pending = false;
+        const holdMs = isCalendarTile ? 260 : 160;
         drag.holdTimer = setTimeout(() => {
           startTaskDrag(taskId, dragSource, drag.startX, drag.startY);
-        }, 160);
+        }, holdMs);
       }
     });
 
@@ -2447,27 +2583,61 @@
         return;
       }
 
+      if (pendingResize) {
+        const dx = Math.abs(e.clientX - pendingResize.startX);
+        const dy = Math.abs(e.clientY - pendingResize.startY);
+        const threshold = pendingResize.isTouch ? 8 : 4;
+        if (dy >= threshold && dy >= dx) {
+          const pr = pendingResize;
+          clearPendingResize();
+          startTileResize(pr.edge, pr.taskId, pr.blockEl, e.clientX, e.clientY, pr.isTouch);
+          updateTileResize(e.clientX, e.clientY);
+        } else if (dx > 14 && dx > dy * 1.4) {
+          // Horizontales Wegziehen von einer kleinen Kachel startet direkt Drag & Drop
+          const pr = pendingResize;
+          clearPendingResize();
+          drag.isTouch = pr.isTouch;
+          drag.startX = pr.startX;
+          drag.startY = pr.startY;
+          drag.taskId = pr.taskId;
+          drag.dragSource = 'calendar';
+          drag.sourceEl = pr.blockEl;
+          startTaskDrag(pr.taskId, 'calendar', e.clientX, e.clientY);
+        }
+        return;
+      }
+
       const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
       if (drag.pending && dist > 5) {
         startTaskDrag(drag.taskId, drag.dragSource, e.clientX, e.clientY);
-      } else if (drag.holdTimer && dist > 10) {
+      } else if (drag.holdTimer && dist > 12) {
         clearTimeout(drag.holdTimer);
         drag.holdTimer = null;
       }
     });
 
     window.addEventListener('pointerup', () => {
+      if (pendingResize) {
+        // Kurzes Antippen auf schmaler Kachel öffnet weiterhin den Bearbeiten-Dialog
+        const pr = pendingResize;
+        clearPendingResize();
+        if (pr.taskId && !drag.suppressNextClick) {
+          openTaskModal(pr.taskId);
+        }
+        return;
+      }
       if (resizeState.active) finishTileResize();
       if (drag.active || drag.pending || drag.holdTimer) finishTaskDrag();
     });
 
     window.addEventListener('pointercancel', () => {
+      clearPendingResize();
       if (resizeState.active) finishTileResize();
       if (drag.active || drag.pending || drag.holdTimer) finishTaskDrag();
     });
 
     window.addEventListener('touchmove', (e) => {
-      if (drag.active || resizeState.active) e.preventDefault();
+      if (drag.active || resizeState.active || pendingResize) e.preventDefault();
     }, { passive: false });
   }
 
@@ -3222,19 +3392,28 @@
       scrollTimelineToDefault();
     });
 
-    // Kalender: '+' Schnell-Eingabe für Mein Tag
+    // Kalender-Aufgabenfenster: '+' Schnell-Eingabe
     function setCalQuickAddOpen(open) {
+      if (open && state.ui.sheetCollapsed) {
+        state.ui.sheetCollapsed = false;
+        if (!state.ui.sheetHeight || state.ui.sheetHeight < 160) {
+          state.ui.sheetHeight = Math.round(getSheetMaxHeight() * 0.48);
+        }
+        applyBottomSheetHeight(true);
+        saveState();
+      }
       els.calQuickAddBar.classList.toggle('hidden', !open);
       els.calQuickAddBtn.classList.toggle('active', open);
       els.calQuickAddBtn.setAttribute('aria-expanded', String(open));
       if (open) {
-        setTimeout(() => els.calQuickAddInput.focus(), 20);
+        setTimeout(() => els.calQuickAddInput.focus(), 40);
       } else {
         els.calQuickAddInput.value = '';
       }
     }
 
-    els.calQuickAddBtn.addEventListener('click', () => {
+    els.calQuickAddBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
       const isOpen = !els.calQuickAddBar.classList.contains('hidden');
       setCalQuickAddOpen(!isOpen);
     });
@@ -3251,17 +3430,35 @@
       if (!title) return;
 
       const today = getLocalDateStr();
+      const sf = state.ui.calSheetFilter || { type: 'myday', listId: null, sublistId: null };
       const defaultListId = state.lists[0] ? state.lists[0].id : null;
+
+      let listId = defaultListId;
+      let sublistId = null;
+      let dueDate = null;
+      let manualMyDayDate = today;
+
+      if (sf.type === 'main' && sf.listId) {
+        listId = sf.listId;
+        manualMyDayDate = null;
+      } else if (sf.type === 'sub' && sf.listId) {
+        listId = sf.listId;
+        sublistId = sf.sublistId || null;
+        manualMyDayDate = null;
+      } else if (sf.type === 'planned') {
+        dueDate = state.ui.selectedCalDate || today;
+        manualMyDayDate = null;
+      }
 
       state.tasks.unshift({
         id: uid(),
         title,
         notes: '',
         completed: false,
-        listId: defaultListId,
-        sublistId: null,
-        dueDate: null,
-        manualMyDayDate: today,
+        listId,
+        sublistId,
+        dueDate,
+        manualMyDayDate,
         scheduledDate: null,
         startMinutes: null,
         duration: 30,

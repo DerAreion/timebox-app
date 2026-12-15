@@ -3,10 +3,10 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
-  <meta name="theme-color" content="#4f46e5" />
+  <meta name="theme-color" content="#ffffff" />
   <meta name="description" content="Offline-fähiger Timebox-Planer mit Haupt- und Unterlisten, Wochen- & Tageskalender, Pomodoro-Timer und Drag & Drop." />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="Timebox" />
   <link rel="manifest" href="./manifest.webmanifest" />
   <link rel="icon" type="image/svg+xml" href="./icons/icon.svg" />
@@ -148,16 +148,8 @@
               <button type="button" id="calModeDayBtn" class="cal-mode-btn" data-cal-mode="day">Tag</button>
             </div>
             <button id="calTodayBtn" class="cal-today-btn">Heute</button>
-            <button type="button" id="calQuickAddBtn" class="cal-quick-add-btn" aria-label="Neue Aufgabe zu Mein Tag hinzufügen" aria-expanded="false" aria-controls="calQuickAddBar" title="Neue Aufgabe zu Mein Tag">+</button>
           </div>
         </div>
-
-        <!-- Minimalistische Schnell-Eingabe für Mein Tag im Kalender -->
-        <form id="calQuickAddBar" class="cal-quick-add-bar hidden no-swipe" autocomplete="off">
-          <input type="text" id="calQuickAddInput" class="cal-quick-add-input" placeholder="Neue Aufgabe für Mein Tag…" aria-label="Neue Aufgabe für Mein Tag" required />
-          <button type="submit" class="cal-quick-add-submit" aria-label="Hinzufügen">+</button>
-          <button type="button" id="calQuickAddCloseBtn" class="cal-quick-add-close" aria-label="Schließen">✕</button>
-        </form>
 
         <!-- Herunterklappbare Monatsansicht -->
         <div id="calMonthDrawer" class="cal-month-drawer" aria-hidden="true">
@@ -200,6 +192,7 @@
                 <span id="sheetTaskCount" class="sheet-badge">0</span>
               </div>
               <div class="sheet-bar-right">
+                <button type="button" id="calQuickAddBtn" class="cal-quick-add-btn" aria-label="Neue Aufgabe hinzufügen" aria-expanded="false" aria-controls="calQuickAddBar" title="Neue Aufgabe hinzufügen">+</button>
                 <button id="sheetToggleBtn" class="sheet-toggle-btn" aria-label="Aufgabenfenster ein- oder ausklappen" title="Ein-/Ausklappen">
                   <span id="sheetToggleIcon">▾</span>
                 </button>
@@ -208,6 +201,11 @@
           </div>
 
           <div class="sheet-body">
+            <form id="calQuickAddBar" class="cal-quick-add-bar hidden no-swipe" autocomplete="off">
+              <input type="text" id="calQuickAddInput" class="cal-quick-add-input" placeholder="Neue Aufgabe hinzufügen…" aria-label="Neue Aufgabe hinzufügen" required />
+              <button type="submit" class="cal-quick-add-submit" aria-label="Hinzufügen">+</button>
+              <button type="button" id="calQuickAddCloseBtn" class="cal-quick-add-close" aria-label="Schließen">✕</button>
+            </form>
             <div id="sheetFilterBar" class="sheet-filter-bar no-swipe"></div>
             <div id="sheetSubfilterBar" class="sheet-subfilter-bar no-swipe hidden"></div>
             <div id="sheetTasksList" class="sheet-tasks-list"></div>
