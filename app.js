@@ -306,6 +306,13 @@
 
   function getTasksForFilter(filter, includeCompleted) {
     const today = getLocalDateStr();
+    const orderIndex = new Map(state.tasks.map((t, i) => [t.id, i]));
+    const listIndex = new Map(state.lists.map((l, i) => [l.id, i]));
+    const subIndex = new Map();
+    state.lists.forEach((l) => {
+      (l.sublists || []).forEach((s, i) => subIndex.set(`${l.id}|${s.id}`, i));
+    });
+
     const result = state.tasks.filter((t) => {
       if (!includeCompleted && t.completed) return false;
       switch (filter.type) {
@@ -324,15 +331,58 @@
       }
     });
 
-    if (filter.type === 'planned') {
-      result.sort((a, b) => (a.dueDate || '9999').localeCompare(b.dueDate || '9999'));
-    } else {
-      result.sort((a, b) => {
-        if (a.completed !== b.completed) return a.completed ? 1 : -1;
-        return (b.createdAt || 0) - (a.createdAt || 0);
-      });
-    }
+    result.sort((a, b) => {
+      if (a.completed !== b.completed) return a.completed ? 1 : -1;
+
+      if (filter.type === 'planned') {
+        const cmp = (a.dueDate || '9999').localeCompare(b.dueDate || '9999');
+        if (cmp !== 0) return cmp;
+      } else if (filter.type === 'all') {
+        const lA = listIndex.has(a.listId) ? listIndex.get(a.listId) : 9999;
+        const lB = listIndex.has(b.listId) ? listIndex.get(b.listId) : 9999;
+        if (lA !== lB) return lA - lB;
+
+        const sA = a.sublistId && subIndex.has(`${a.listId}|${a.sublistId}`)
+          ? subIndex.get(`${a.listId}|${a.sublistId}`) : -1;
+        const sB = b.sublistId && subIndex.has(`${b.listId}|${b.sublistId}`)
+          ? subIndex.get(`${b.listId}|${b.sublistId}`) : -1;
+        if (sA !== sB) return sA - sB;
+      } else if (filter.type === 'main') {
+        const sA = a.sublistId && subIndex.has(`${a.listId}|${a.sublistId}`)
+          ? subIndex.get(`${a.listId}|${a.sublistId}`) : -1;
+        const sB = b.sublistId && subIndex.has(`${b.listId}|${b.sublistId}`)
+          ? subIndex.get(`${b.listId}|${b.sublistId}`) : -1;
+        if (sA !== sB) return sA - sB;
+      }
+
+      return (orderIndex.get(a.id) ?? 0) - (orderIndex.get(b.id) ?? 0);
+    });
+
     return result;
+  }
+
+  function reorderTask(draggedId, targetId, insertAfter, filterType) {
+    if (!draggedId || !targetId || draggedId === targetId) return false;
+    const fromIdx = state.tasks.findIndex((t) => t.id === draggedId);
+    const targetTask = state.tasks.find((t) => t.id === targetId);
+    if (fromIdx === -1 || !targetTask) return false;
+
+    const [moved] = state.tasks.splice(fromIdx, 1);
+
+    if (filterType === 'all') {
+      moved.listId = targetTask.listId;
+      moved.sublistId = targetTask.sublistId || null;
+    } else if (filterType === 'main') {
+      moved.sublistId = targetTask.sublistId || null;
+    }
+
+    const toIdx = state.tasks.findIndex((t) => t.id === targetId);
+    if (toIdx === -1) {
+      state.tasks.push(moved);
+    } else {
+      state.tasks.splice(insertAfter ? toIdx + 1 : toIdx, 0, moved);
+    }
+    return true;
   }
 
   function getTasksForCalendarDay(dateStr) {
@@ -753,7 +803,7 @@
 
     els.tasksListContainer.addEventListener('touchstart', (e) => {
       if (e.touches.length !== 1) return;
-      if (e.target.closest('[data-toggle-check]')) return;
+      if (e.target.closest('[data-toggle-check]') || e.target.closest('[data-task-reorder-grip]')) return;
 
       const wrapper = e.target.closest('.task-swipe-wrapper[data-task-id]');
       if (!wrapper) return;
@@ -845,6 +895,90 @@
 
     els.tasksListContainer.addEventListener('touchend', finishCardSwipe, { passive: true });
     els.tasksListContainer.addEventListener('touchcancel', finishCardSwipe, { passive: true });
+  }
+
+  function initTasksListReorder() {
+    let activeId = null;
+    let sourceWrap = null;
+    let targetWrap = null;
+    let insertAfter = false;
+    let isTouch = false;
+
+    function clearIndicator() {
+      if (targetWrap) {
+        targetWrap.classList.remove('drop-before', 'drop-after');
+        targetWrap = null;
+      }
+    }
+
+    els.tasksListContainer.addEventListener('pointerdown', (e) => {
+      const grip = e.target.closest('[data-task-reorder-grip]');
+      if (!grip || (e.button !== undefined && e.button !== 0)) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      activeId = grip.getAttribute('data-task-reorder-grip');
+      sourceWrap = grip.closest('.task-swipe-wrapper');
+      isTouch = e.pointerType === 'touch' || e.pointerType === 'pen';
+      const task = state.tasks.find((t) => t.id === activeId);
+      if (!task) { activeId = null; return; }
+
+      suppressTaskCardClick = true;
+      taskCardSwipeActive = true;
+      if (sourceWrap) sourceWrap.classList.add('is-dragging-source');
+      if (navigator.vibrate) navigator.vibrate(12);
+
+      els.dragGhost.innerHTML = `
+        <div class="drag-ghost-title">${escapeHtml(task.title)}</div>
+        <div class="drag-ghost-target">↕ Reihenfolge ändern</div>
+      `;
+      positionDragGhost(e.clientX, e.clientY, isTouch);
+      els.dragGhost.classList.remove('hidden');
+    });
+
+    window.addEventListener('pointermove', (e) => {
+      if (!activeId) return;
+      e.preventDefault();
+      positionDragGhost(e.clientX, e.clientY, isTouch);
+
+      const probeY = isTouch ? Math.max(8, e.clientY + TOUCH_DROP_OFFSET_Y) : e.clientY;
+      const elUnder = document.elementFromPoint(e.clientX, probeY);
+      const wrap = elUnder ? elUnder.closest('.task-swipe-wrapper[data-task-id]') : null;
+
+      clearIndicator();
+      if (wrap && wrap.getAttribute('data-task-id') !== activeId) {
+        const rect = wrap.getBoundingClientRect();
+        insertAfter = probeY > rect.top + rect.height / 2;
+        targetWrap = wrap;
+        wrap.classList.add(insertAfter ? 'drop-after' : 'drop-before');
+      }
+    });
+
+    function finishReorder() {
+      if (!activeId) return;
+      if (targetWrap) {
+        const targetId = targetWrap.getAttribute('data-task-id');
+        if (reorderTask(activeId, targetId, insertAfter, state.ui.taskFilter.type)) {
+          saveState();
+          renderAll();
+        }
+      }
+      clearIndicator();
+      if (sourceWrap) sourceWrap.classList.remove('is-dragging-source');
+      els.dragGhost.classList.add('hidden');
+      activeId = null;
+      sourceWrap = null;
+      setTimeout(() => {
+        suppressTaskCardClick = false;
+        taskCardSwipeActive = false;
+      }, 120);
+    }
+
+    window.addEventListener('pointerup', finishReorder);
+    window.addEventListener('pointercancel', finishReorder);
+    window.addEventListener('touchmove', (e) => {
+      if (activeId) e.preventDefault();
+    }, { passive: false });
   }
 
   // =========================================================================
@@ -1096,6 +1230,7 @@
               <div class="task-title">${escapeHtml(task.title)}</div>
               ${metaBadges.length ? `<div class="task-meta">${metaBadges.join('')}</div>` : ''}
             </div>
+            <span class="drag-grip task-reorder-grip no-swipe" data-task-reorder-grip="${task.id}" title="Hoch-/Runterziehen">⋮⋮</span>
           </div>
         </div>
       `;
@@ -1808,6 +1943,7 @@
     hoveredSlot: null,
     hoveredDayDrop: null,  // { startMinutes }
     hoveredWeekDrop: null, // { dateStr, startMinutes }
+    hoveredSheetReorder: null, // { el, taskId, after }
     hoveredBottomSheetRemove: false
   };
 
@@ -1832,6 +1968,11 @@
       el.innerHTML = '';
     });
     drag.hoveredWeekDrop = null;
+
+    if (drag.hoveredSheetReorder) {
+      drag.hoveredSheetReorder.el.classList.remove('drop-before', 'drop-after');
+      drag.hoveredSheetReorder = null;
+    }
 
     if (drag.hoveredBottomSheetRemove) {
       els.calBottomSheet.classList.remove('is-drop-target');
@@ -1904,6 +2045,30 @@
       el.innerHTML = '';
     });
     drag.hoveredWeekDrop = null;
+
+    if (drag.hoveredSheetReorder) {
+      drag.hoveredSheetReorder.el.classList.remove('drop-before', 'drop-after');
+      drag.hoveredSheetReorder = null;
+    }
+
+    // 0. Umsortieren innerhalb der Kalender-Aufgabenliste (Sheet)
+    const sheetItemEl = drag.dragSource === 'sheet'
+      ? ((elUnder && elUnder.closest('.sheet-task-item[data-task-id]')) ||
+         (elUnderFinger && elUnderFinger.closest('.sheet-task-item[data-task-id]')))
+      : null;
+    if (sheetItemEl && sheetItemEl.getAttribute('data-task-id') !== drag.taskId) {
+      const rect = sheetItemEl.getBoundingClientRect();
+      const probe = (elUnder && elUnder.closest('.sheet-task-item')) ? targetY : y;
+      const after = probe > rect.top + rect.height / 2;
+      sheetItemEl.classList.add(after ? 'drop-after' : 'drop-before');
+      drag.hoveredSheetReorder = {
+        el: sheetItemEl,
+        taskId: sheetItemEl.getAttribute('data-task-id'),
+        after
+      };
+      if (targetLabelEl) targetLabelEl.textContent = '↕ Reihenfolge ändern';
+      return;
+    }
 
     // 1. Ziehen aus dem Kalender nach unten in den Aufgabenbereich (#calBottomSheet) -> ohne Dialog entfernen!
     if (bottomSheetEl && drag.dragSource === 'calendar') {
@@ -2040,7 +2205,12 @@
     if (drag.active && drag.taskId) {
       const task = state.tasks.find((t) => t.id === drag.taskId);
       if (task) {
-        if (drag.hoveredBottomSheetRemove && drag.dragSource === 'calendar') {
+        if (drag.hoveredSheetReorder && drag.dragSource === 'sheet') {
+          if (reorderTask(drag.taskId, drag.hoveredSheetReorder.taskId, drag.hoveredSheetReorder.after, state.ui.calSheetFilter.type)) {
+            saveState();
+            renderAll();
+          }
+        } else if (drag.hoveredBottomSheetRemove && drag.dragSource === 'calendar') {
           // Direkt ohne Dialog aus dem Kalender herausnehmen!
           const selDate = state.ui.selectedCalDate;
           task.scheduledDate = null;
