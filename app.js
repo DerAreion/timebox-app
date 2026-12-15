@@ -1,10 +1,10 @@
 /* ==========================================================================
-   Timebox Planer — Offline-First PWA Logic (v3)
-   Neu in v3:
-   - Horizontales Wischen zwischen Aufgaben <-> Kalender
-   - Direkte Hauptlisten- & Unterlisten-Auswahl oben (ohne Burger-Menü)
-   - Drag & Drop: Großer Griff auf der rechten Seite + ganze Karte ziehbar
-   - Unterlisten-Filter zusätzlich im Kalender-Aufgabenfenster
+   Timebox Planer — Offline-First PWA Logic (v4)
+   - Microsoft To Do Swipe-Right auf Aufgaben -> Mein Tag hinzufügen/entfernen
+   - 3-teilige Listenauswahl: 1. Systemisch | 2. Eigene Listen | 3. Unterlisten
+   - Wochenübersicht (Woche/Tag) mit verstellbaren Kacheln (oben & unten ziehen)
+   - Monats-/Tagesaufgaben nach unten in Aufgabenbereich ziehen -> sofort aus Kalender entfernen
+   - Pomodoro Timer in oberer Leiste & per Wischfunktion erreichbar
    ========================================================================== */
 
 (() => {
@@ -19,10 +19,14 @@
   const TIMELINE_START_HOUR = 6;
   const TIMELINE_END_HOUR = 23;
   const SLOT_MINUTES = 30;
-  const SLOT_HEIGHT_PX = 28;
+  const SLOT_HEIGHT_PX = 28;      // Tagesansicht: 28px pro 30 Min = 56px/Std
+  const WEEK_HOUR_HEIGHT_PX = 48; // Wochenansicht: 48px pro Std
+  const DAY_NAMES_SHORT = ['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'];
+  const MONTH_NAMES_SHORT = ['Jan', 'Feb', 'Mär', 'Apr', 'Mai', 'Jun', 'Jul', 'Aug', 'Sep', 'Okt', 'Nov', 'Dez'];
+  const VIEW_ORDER = ['tasks', 'calendar', 'pomodoro'];
 
   // =========================================================================
-  // Date Helpers
+  // Date & Time Helpers
   // =========================================================================
 
   function getLocalDateStr(d = new Date()) {
@@ -42,6 +46,22 @@
     const d = parseLocalDate(dateStr);
     d.setDate(d.getDate() + delta);
     return getLocalDateStr(d);
+  }
+
+  function getMondayStr(dateStr) {
+    const d = parseLocalDate(dateStr);
+    const dayIdx = (d.getDay() + 6) % 7;
+    d.setDate(d.getDate() - dayIdx);
+    return getLocalDateStr(d);
+  }
+
+  function getISOWeekNumber(dateStr) {
+    const d = parseLocalDate(dateStr);
+    const utc = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+    const dayNum = utc.getUTCDay() || 7;
+    utc.setUTCDate(utc.getUTCDate() + 4 - dayNum);
+    const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+    return Math.ceil((((utc - yearStart) / 86400000) + 1) / 7);
   }
 
   function formatFullDateDE(dateStr) {
@@ -66,6 +86,14 @@
   function formatMonthYearDE(year, month) {
     const d = new Date(year, month, 1, 12, 0, 0);
     return d.toLocaleDateString('de-DE', { month: 'long', year: 'numeric' });
+  }
+
+  function formatDurationLabel(mins) {
+    const h = Math.floor(mins / 60);
+    const m = mins % 60;
+    if (h === 0) return `${m} Min.`;
+    if (m === 0) return `${h} Std.`;
+    return `${h} Std. ${m} Min.`;
   }
 
   function minutesToTimeStr(mins) {
@@ -145,7 +173,7 @@
           manualMyDayDate: null,
           scheduledDate: today,
           startMinutes: 9 * 60,
-          duration: 45,
+          duration: 60,
           createdAt: Date.now() - 4000
         },
         {
@@ -165,7 +193,7 @@
         {
           id: uid(),
           title: 'Einkaufsliste schreiben',
-          notes: 'Ziehe mich im Kalender auf einen Monatstag oder in den Stundenplan.',
+          notes: 'Wische mich nach rechts für „Mein Tag“ oder ziehe mich in den Kalender.',
           completed: false,
           listId: privId,
           sublistId: subHomeId,
@@ -185,9 +213,9 @@
           sublistId: subSportId,
           dueDate: tomorrow,
           manualMyDayDate: null,
-          scheduledDate: null,
-          startMinutes: null,
-          duration: 30,
+          scheduledDate: tomorrow,
+          startMinutes: 17 * 60,
+          duration: 45,
           createdAt: Date.now() - 1000
         }
       ],
@@ -196,11 +224,21 @@
         taskFilter: { type: 'myday', listId: null, sublistId: null },
         showCompleted: false,
         selectedCalDate: today,
+        calMode: 'week', // 'week' | 'day'
         calMonthYear: { year: now.getFullYear(), month: now.getMonth() },
         calMonthOpen: false,
         calSheetFilter: { type: 'all', listId: null, sublistId: null },
-        sheetHeight: 240,
+        sheetHeight: 230,
         sheetCollapsed: false,
+        pomo: {
+          mode: 'focus',
+          focusMins: 25,
+          shortMins: 5,
+          longMins: 15,
+          taskId: '',
+          completedTodayDate: today,
+          completedRoundsToday: 0
+        },
         theme: window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
       }
     };
@@ -212,13 +250,22 @@
       if (!raw) return createDefaultState();
       const parsed = JSON.parse(raw);
       const def = createDefaultState();
+      const mergedPomo = {
+        ...def.ui.pomo,
+        ...((parsed.ui && parsed.ui.pomo) || {})
+      };
+      if (mergedPomo.completedTodayDate !== getLocalDateStr()) {
+        mergedPomo.completedTodayDate = getLocalDateStr();
+        mergedPomo.completedRoundsToday = 0;
+      }
       return {
         lists: Array.isArray(parsed.lists) && parsed.lists.length ? parsed.lists : def.lists,
         tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
         ui: {
           ...def.ui,
           ...(parsed.ui || {}),
-          calSheetFilter: { ...def.ui.calSheetFilter, ...((parsed.ui && parsed.ui.calSheetFilter) || {}) }
+          calSheetFilter: { ...def.ui.calSheetFilter, ...((parsed.ui && parsed.ui.calSheetFilter) || {}) },
+          pomo: mergedPomo
         }
       };
     } catch {
@@ -296,6 +343,57 @@
     });
   }
 
+  // Side-by-side column layout for overlapping timebox blocks
+  function computeDayBlockLayout(tasks) {
+    if (!tasks.length) return [];
+    const sorted = [...tasks].sort((a, b) => {
+      if (a.startMinutes !== b.startMinutes) return a.startMinutes - b.startMinutes;
+      return (b.duration || 30) - (a.duration || 30);
+    });
+
+    const clusters = [];
+    let currentCluster = [];
+    let clusterEnd = -1;
+
+    sorted.forEach((task) => {
+      const start = task.startMinutes;
+      const end = start + (task.duration || 30);
+      if (!currentCluster.length || start < clusterEnd) {
+        currentCluster.push(task);
+        clusterEnd = Math.max(clusterEnd, end);
+      } else {
+        clusters.push(currentCluster);
+        currentCluster = [task];
+        clusterEnd = end;
+      }
+    });
+    if (currentCluster.length) clusters.push(currentCluster);
+
+    const laidOut = [];
+    clusters.forEach((cluster) => {
+      const colEnds = [];
+      const itemCols = [];
+      cluster.forEach((task) => {
+        const start = task.startMinutes;
+        const end = start + (task.duration || 30);
+        let placedCol = colEnds.findIndex((ce) => ce <= start);
+        if (placedCol === -1) {
+          placedCol = colEnds.length;
+          colEnds.push(end);
+        } else {
+          colEnds[placedCol] = end;
+        }
+        itemCols.push({ task, col: placedCol });
+      });
+      const totalCols = colEnds.length;
+      itemCols.forEach(({ task, col }) => {
+        laidOut.push({ task, col, totalCols });
+      });
+    });
+
+    return laidOut;
+  }
+
   // =========================================================================
   // DOM References
   // =========================================================================
@@ -306,6 +404,8 @@
     offlineBadge: document.getElementById('offlineBadge'),
     tabTasks: document.getElementById('tabTasks'),
     tabCalendar: document.getElementById('tabCalendar'),
+    tabPomodoro: document.getElementById('tabPomodoro'),
+    pomoTabBadge: document.getElementById('pomoTabBadge'),
     installAppBtn: document.getElementById('installAppBtn'),
     themeToggleBtn: document.getElementById('themeToggleBtn'),
     themeIconSun: document.getElementById('themeIconSun'),
@@ -319,7 +419,8 @@
     countAll: document.getElementById('countAll'),
     addMainListBtn: document.getElementById('addMainListBtn'),
     mainListsTree: document.getElementById('mainListsTree'),
-    topMainListsBar: document.getElementById('topMainListsBar'),
+    topSystemListsBar: document.getElementById('topSystemListsBar'),
+    topCustomListsBar: document.getElementById('topCustomListsBar'),
     topSublistsWrapper: document.getElementById('topSublistsWrapper'),
     topSublistsBar: document.getElementById('topSublistsBar'),
     activeListTitle: document.getElementById('activeListTitle'),
@@ -333,22 +434,26 @@
 
     // Calendar View
     calendarView: document.getElementById('calendarView'),
-    calPrevDayBtn: document.getElementById('calPrevDayBtn'),
-    calNextDayBtn: document.getElementById('calNextDayBtn'),
+    calPrevBtn: document.getElementById('calPrevBtn'),
+    calNextBtn: document.getElementById('calNextBtn'),
     calMonthToggleBtn: document.getElementById('calMonthToggleBtn'),
     calSelectedDateLabel: document.getElementById('calSelectedDateLabel'),
+    calModeWeekBtn: document.getElementById('calModeWeekBtn'),
+    calModeDayBtn: document.getElementById('calModeDayBtn'),
     calTodayBtn: document.getElementById('calTodayBtn'),
     calMonthDrawer: document.getElementById('calMonthDrawer'),
     monthPrevBtn: document.getElementById('monthPrevBtn'),
     monthNextBtn: document.getElementById('monthNextBtn'),
     monthLabel: document.getElementById('monthLabel'),
     monthGrid: document.getElementById('monthGrid'),
-    calDayScroll: document.getElementById('calDayScroll'),
     calDayTasksStrip: document.getElementById('calDayTasksStrip'),
+    calWeekDaysHeader: document.getElementById('calWeekDaysHeader'),
+    calDayScroll: document.getElementById('calDayScroll'),
     calTimeline: document.getElementById('calTimeline'),
 
     // Bottom Sheet
     calBottomSheet: document.getElementById('calBottomSheet'),
+    sheetRemoveDropBanner: document.getElementById('sheetRemoveDropBanner'),
     sheetHandleBar: document.getElementById('sheetHandleBar'),
     sheetTaskCount: document.getElementById('sheetTaskCount'),
     sheetToggleBtn: document.getElementById('sheetToggleBtn'),
@@ -356,6 +461,21 @@
     sheetFilterBar: document.getElementById('sheetFilterBar'),
     sheetSubfilterBar: document.getElementById('sheetSubfilterBar'),
     sheetTasksList: document.getElementById('sheetTasksList'),
+
+    // Pomodoro View
+    pomodoroView: document.getElementById('pomodoroView'),
+    pomoRingProgress: document.getElementById('pomoRingProgress'),
+    pomoPhaseLabel: document.getElementById('pomoPhaseLabel'),
+    pomoTimeDisplay: document.getElementById('pomoTimeDisplay'),
+    pomoRoundLabel: document.getElementById('pomoRoundLabel'),
+    pomoStartPauseBtn: document.getElementById('pomoStartPauseBtn'),
+    pomoResetBtn: document.getElementById('pomoResetBtn'),
+    pomoSkipBtn: document.getElementById('pomoSkipBtn'),
+    pomoTaskSelect: document.getElementById('pomoTaskSelect'),
+    pomoCompleteTaskBtn: document.getElementById('pomoCompleteTaskBtn'),
+    pomoFocusMins: document.getElementById('pomoFocusMins'),
+    pomoShortMins: document.getElementById('pomoShortMins'),
+    pomoLongMins: document.getElementById('pomoLongMins'),
 
     // Floating
     dragGhost: document.getElementById('dragGhost'),
@@ -432,38 +552,45 @@
   }
 
   // =========================================================================
-  // View Switching + Horizontale Wischfunktion (Aufgaben <-> Kalender)
+  // View Switching + Horizontale Wischfunktion (Aufgaben <-> Kalender <-> Pomodoro)
   // =========================================================================
 
   let isSheetResizing = false;
+  let taskCardSwipeActive = false;
 
   function setActiveView(view, swipeDir = null) {
+    if (!VIEW_ORDER.includes(view)) view = 'tasks';
     state.ui.activeView = view;
     saveState();
 
-    const isTasks = view === 'tasks';
-    els.tasksView.classList.remove('anim-slide-left', 'anim-slide-right');
-    els.calendarView.classList.remove('anim-slide-left', 'anim-slide-right');
+    const viewsMap = {
+      tasks: { el: els.tasksView, tab: els.tabTasks },
+      calendar: { el: els.calendarView, tab: els.tabCalendar },
+      pomodoro: { el: els.pomodoroView, tab: els.tabPomodoro }
+    };
 
-    els.tasksView.classList.toggle('active', isTasks);
-    els.calendarView.classList.toggle('active', !isTasks);
-    els.tabTasks.classList.toggle('active', isTasks);
-    els.tabCalendar.classList.toggle('active', !isTasks);
-    els.tabTasks.setAttribute('aria-selected', String(isTasks));
-    els.tabCalendar.setAttribute('aria-selected', String(!isTasks));
+    Object.entries(viewsMap).forEach(([key, item]) => {
+      const isActive = key === view;
+      item.el.classList.remove('anim-slide-left', 'anim-slide-right');
+      item.el.classList.toggle('active', isActive);
+      item.tab.classList.toggle('active', isActive);
+      item.tab.setAttribute('aria-selected', String(isActive));
 
-    if (swipeDir === 'left' && !isTasks) {
-      void els.calendarView.offsetWidth;
-      els.calendarView.classList.add('anim-slide-right');
-    } else if (swipeDir === 'right' && isTasks) {
-      void els.tasksView.offsetWidth;
-      els.tasksView.classList.add('anim-slide-left');
-    }
+      if (isActive && swipeDir === 'left') {
+        void item.el.offsetWidth;
+        item.el.classList.add('anim-slide-right');
+      } else if (isActive && swipeDir === 'right') {
+        void item.el.offsetWidth;
+        item.el.classList.add('anim-slide-left');
+      }
+    });
 
-    if (!isTasks) {
+    if (view === 'calendar') {
       applyBottomSheetHeight(false);
       renderCalendar();
       scrollTimelineToDefault();
+    } else if (view === 'pomodoro') {
+      renderPomodoroView();
     } else {
       renderTasksView();
     }
@@ -477,12 +604,14 @@
 
     els.mainSwipeArea.addEventListener('touchstart', (e) => {
       if (e.touches.length !== 1) return;
-      if (drag.active || drag.pending || isSheetResizing) return;
+      if (drag.active || drag.pending || resizeState.active || isSheetResizing || taskCardSwipeActive) return;
 
       const t = e.target;
       if (
         t.closest('.no-swipe') ||
         t.closest('[data-drag-grip]') ||
+        t.closest('.resize-handle-top') ||
+        t.closest('.resize-handle-bottom') ||
         t.closest('.modal-overlay:not(.hidden)') ||
         t.closest('input, textarea, select')
       ) {
@@ -497,13 +626,13 @@
     }, { passive: true });
 
     els.mainSwipeArea.addEventListener('touchmove', () => {
-      if (drag.active || isSheetResizing) {
+      if (drag.active || resizeState.active || isSheetResizing || taskCardSwipeActive) {
         tracking = false;
       }
     }, { passive: true });
 
     els.mainSwipeArea.addEventListener('touchend', (e) => {
-      if (!tracking || drag.active || isSheetResizing) {
+      if (!tracking || drag.active || resizeState.active || isSheetResizing || taskCardSwipeActive) {
         tracking = false;
         return;
       }
@@ -516,19 +645,130 @@
       const dy = touch.clientY - startY;
       const dt = Date.now() - startTime;
 
-      // Klare horizontale Wischbewegung
-      if (dt < 650 && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.45) {
-        if (dx < 0 && state.ui.activeView === 'tasks') {
-          setActiveView('calendar', 'left');
-        } else if (dx > 0 && state.ui.activeView === 'calendar') {
-          setActiveView('tasks', 'right');
+      if (dt < 650 && Math.abs(dx) > 62 && Math.abs(dx) > Math.abs(dy) * 1.45) {
+        const curIdx = VIEW_ORDER.indexOf(state.ui.activeView);
+        if (dx < 0 && curIdx < VIEW_ORDER.length - 1) {
+          setActiveView(VIEW_ORDER[curIdx + 1], 'left');
+        } else if (dx > 0 && curIdx > 0) {
+          setActiveView(VIEW_ORDER[curIdx - 1], 'right');
         }
       }
     }, { passive: true });
   }
 
   // =========================================================================
-  // Render: Desktop Sidebar + Direkte Haupt-/Unterlisten-Auswahl oben
+  // Microsoft To Do Swipe-Right on Task Cards -> Add/Toggle "Mein Tag"
+  // =========================================================================
+
+  let suppressTaskCardClick = false;
+
+  function initTaskCardSwipe() {
+    let activeWrapper = null;
+    let activeCard = null;
+    let activeTaskId = null;
+    let startX = 0;
+    let startY = 0;
+    let currentDx = 0;
+    let isHorizontalSwipe = null;
+
+    els.tasksListContainer.addEventListener('touchstart', (e) => {
+      if (e.touches.length !== 1) return;
+      if (e.target.closest('[data-toggle-check]')) return;
+
+      const wrapper = e.target.closest('.task-swipe-wrapper[data-task-id]');
+      if (!wrapper) return;
+
+      activeWrapper = wrapper;
+      activeCard = wrapper.querySelector('.task-card');
+      activeTaskId = wrapper.getAttribute('data-task-id');
+      startX = e.touches[0].clientX;
+      startY = e.touches[0].clientY;
+      currentDx = 0;
+      isHorizontalSwipe = null;
+    }, { passive: true });
+
+    els.tasksListContainer.addEventListener('touchmove', (e) => {
+      if (!activeWrapper || !activeCard || e.touches.length !== 1) return;
+
+      const dx = e.touches[0].clientX - startX;
+      const dy = e.touches[0].clientY - startY;
+
+      if (isHorizontalSwipe === null) {
+        if (Math.abs(dx) < 8 && Math.abs(dy) < 8) return;
+        // Nur nach RECHTS swipen auf der Aufgabe abfangen; nach links lässt View-Swipe durch!
+        if (dx > 8 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+          isHorizontalSwipe = true;
+          taskCardSwipeActive = true;
+          activeWrapper.classList.add('is-swiping');
+        } else {
+          isHorizontalSwipe = false;
+          activeWrapper = null;
+          activeCard = null;
+          return;
+        }
+      }
+
+      if (isHorizontalSwipe) {
+        e.preventDefault();
+        currentDx = Math.max(0, Math.min(130, dx));
+        activeCard.style.transform = `translateX(${currentDx}px)`;
+      }
+    }, { passive: false });
+
+    function finishCardSwipe() {
+      if (!activeWrapper || !activeCard) {
+        taskCardSwipeActive = false;
+        return;
+      }
+
+      const wrapper = activeWrapper;
+      const card = activeCard;
+      const taskId = activeTaskId;
+      const dx = currentDx;
+
+      wrapper.classList.remove('is-swiping');
+      card.style.transform = '';
+      activeWrapper = null;
+      activeCard = null;
+      activeTaskId = null;
+      currentDx = 0;
+      isHorizontalSwipe = null;
+
+      if (dx >= 68 && taskId) {
+        suppressTaskCardClick = true;
+        const task = state.tasks.find((t) => t.id === taskId);
+        const today = getLocalDateStr();
+        if (task) {
+          if (navigator.vibrate) navigator.vibrate(14);
+          if (task.manualMyDayDate === today && task.dueDate !== today && task.scheduledDate !== today) {
+            task.manualMyDayDate = null;
+            saveState();
+            renderTasksView();
+            showToast(`☀️ „${task.title}“ aus „Mein Tag“ entfernt`);
+          } else if (isTaskInMyDayForDate(task, today) && task.manualMyDayDate !== today) {
+            task.manualMyDayDate = today;
+            saveState();
+            renderTasksView();
+            showToast(`☀️ „${task.title}“ ist heute bereits in „Mein Tag“`);
+          } else {
+            task.manualMyDayDate = today;
+            saveState();
+            renderTasksView();
+            showToast(`☀️ „${task.title}“ zu „Mein Tag“ hinzugefügt`);
+          }
+        }
+        setTimeout(() => { suppressTaskCardClick = false; }, 160);
+      }
+
+      setTimeout(() => { taskCardSwipeActive = false; }, 40);
+    }
+
+    els.tasksListContainer.addEventListener('touchend', finishCardSwipe, { passive: true });
+    els.tasksListContainer.addEventListener('touchcancel', finishCardSwipe, { passive: true });
+  }
+
+  // =========================================================================
+  // Render: 3-teiliges Listen-System + Aufgabenliste
   // =========================================================================
 
   function renderListsNavigation() {
@@ -540,7 +780,7 @@
     const plannedCount = openTasks.filter((t) => Boolean(t.dueDate)).length;
     const allCount = openTasks.length;
 
-    // 1. Desktop Sidebar aktualisieren
+    // Desktop Sidebar
     els.countMyDay.textContent = myDayCount;
     els.countPlanned.textContent = plannedCount;
     els.countAll.textContent = allCount;
@@ -594,36 +834,37 @@
       `;
     }).join('');
 
-    // 2. Direkte Hauptlisten-Leiste oben (Zeile 1)
-    const activeMainId = (filter.type === 'main' || filter.type === 'sub') ? filter.listId : null;
-    const topChips = [
+    // TEIL 1 (Oben): Systemische Listen (Mein Tag, Geplant, Alle)
+    const systemChips = [
       { key: 'myday', label: '☀️ Mein Tag', count: myDayCount, active: filter.type === 'myday' },
       { key: 'planned', label: '📅 Geplant', count: plannedCount, active: filter.type === 'planned' },
       { key: 'all', label: '📋 Alle', count: allCount, active: filter.type === 'all' }
     ];
 
-    state.lists.forEach((l) => {
-      const cnt = openTasks.filter((t) => t.listId === l.id).length;
-      topChips.push({
-        key: `main:${l.id}`,
-        label: l.name,
-        color: l.color,
-        count: cnt,
-        active: activeMainId === l.id
-      });
-    });
+    els.topSystemListsBar.innerHTML = systemChips.map((c) => `
+      <button type="button" class="list-chip system-chip ${c.active ? 'active' : ''}" data-top-key="${c.key}">
+        <span>${escapeHtml(c.label)}</span>
+        <span class="chip-count">${c.count}</span>
+      </button>
+    `).join('');
 
-    els.topMainListsBar.innerHTML =
-      topChips.map((c) => `
-        <button type="button" class="list-chip ${c.active ? 'active' : ''}" data-top-key="${c.key}">
-          ${c.color ? `<span class="origin-dot" style="background:${c.color}"></span>` : ''}
-          <span>${escapeHtml(c.label)}</span>
-          <span class="chip-count">${c.count}</span>
-        </button>
-      `).join('') +
+    // TEIL 2 (Darunter): Eigene Hauptlisten + "+ Liste"
+    const activeMainId = (filter.type === 'main' || filter.type === 'sub') ? filter.listId : null;
+    els.topCustomListsBar.innerHTML =
+      state.lists.map((l) => {
+        const cnt = openTasks.filter((t) => t.listId === l.id).length;
+        const isActive = activeMainId === l.id;
+        return `
+          <button type="button" class="list-chip ${isActive ? 'active' : ''}" data-top-key="main:${l.id}">
+            <span class="origin-dot" style="background:${l.color}"></span>
+            <span>${escapeHtml(l.name)}</span>
+            <span class="chip-count">${cnt}</span>
+          </button>
+        `;
+      }).join('') +
       `<button type="button" class="list-chip list-chip-add" data-top-action="add-main">+ Liste</button>`;
 
-    // 3. Direkte Unterlisten-Leiste oben (Zeile 2 — erscheint bei jeder gewählten Haupt- oder Unterliste)
+    // TEIL 3 (Darunter): Unterlisten der ausgewählten Hauptliste + "+ Unterliste"
     if (activeMainId) {
       const activeMain = getListById(activeMainId);
       if (activeMain) {
@@ -667,7 +908,7 @@
     els.showCompletedToggle.checked = Boolean(state.ui.showCompleted);
 
     let title = 'Mein Tag';
-    let subtitle = formatFullDateDE(today) + ' · Aufgaben mit heutigem Fälligkeitsdatum erscheinen automatisch';
+    let subtitle = formatFullDateDE(today) + ' · Aufgabe nach rechts wischen für „Mein Tag“';
     let canEditList = false;
 
     if (filter.type === 'planned') {
@@ -696,7 +937,6 @@
     els.activeListSubtitle.textContent = subtitle;
     els.editActiveListBtn.classList.toggle('hidden', !canEditList);
 
-    // Unterlisten-Auswahl beim Hinzufügen, wenn eine Hauptliste aktiv ist
     if (filter.type === 'main') {
       const list = getListById(filter.listId);
       if (list && list.sublists && list.sublists.length > 0) {
@@ -716,7 +956,7 @@
       els.tasksListContainer.innerHTML = `
         <div class="empty-state">
           <strong>Keine offenen Aufgaben</strong>
-          Tippe oben eine neue Aufgabe ein. Klicke danach auf eine Aufgabe, um ein Fälligkeitsdatum oder Notizen hinzuzufügen.
+          Tippe oben eine neue Aufgabe ein oder wische Aufgaben aus anderen Listen nach rechts für „Mein Tag“.
         </div>
       `;
       return;
@@ -726,8 +966,9 @@
       const list = getListById(task.listId);
       const sub = getSublistInfo(task.listId, task.sublistId);
       const metaBadges = [];
+      const inMyDayToday = isTaskInMyDayForDate(task, today);
+      const canRemoveManualMyDay = task.manualMyDayDate === today && task.dueDate !== today && task.scheduledDate !== today;
 
-      // Bei ausgewählter Hauptliste: kleiner Schriftzug der Unterliste
       if (filter.type === 'main') {
         if (sub) {
           metaBadges.push(`<span class="sublist-label">↳ ${escapeHtml(sub.name)}</span>`);
@@ -744,6 +985,10 @@
         }
       }
 
+      if (inMyDayToday && filter.type !== 'myday') {
+        metaBadges.push(`<span class="myday-chip">☀️ Mein Tag</span>`);
+      }
+
       if (task.dueDate) {
         const isToday = task.dueDate === today;
         const isOverdue = !task.completed && task.dueDate < today;
@@ -757,15 +1002,20 @@
         );
       }
 
+      const swipeHintText = canRemoveManualMyDay ? '☀️ Aus Mein Tag' : '☀️ Mein Tag';
+
       return `
-        <div class="task-card ${task.completed ? 'completed' : ''}" data-task-id="${task.id}">
-          <button type="button" class="task-check ${task.completed ? 'checked' : ''}"
-                  data-toggle-check="${task.id}" aria-label="Aufgabe abhaken">
-            ${task.completed ? '✓' : ''}
-          </button>
-          <div class="task-content">
-            <div class="task-title">${escapeHtml(task.title)}</div>
-            ${metaBadges.length ? `<div class="task-meta">${metaBadges.join('')}</div>` : ''}
+        <div class="task-swipe-wrapper ${canRemoveManualMyDay ? 'is-removing-myday' : ''}" data-task-id="${task.id}">
+          <div class="task-swipe-bg">${swipeHintText}</div>
+          <div class="task-card ${task.completed ? 'completed' : ''}" data-task-id="${task.id}">
+            <button type="button" class="task-check ${task.completed ? 'checked' : ''}"
+                    data-toggle-check="${task.id}" aria-label="Aufgabe abhaken">
+              ${task.completed ? '✓' : ''}
+            </button>
+            <div class="task-content">
+              <div class="task-title">${escapeHtml(task.title)}</div>
+              ${metaBadges.length ? `<div class="task-meta">${metaBadges.join('')}</div>` : ''}
+            </div>
           </div>
         </div>
       `;
@@ -773,12 +1023,23 @@
   }
 
   // =========================================================================
-  // Render: Calendar View (Monatsansicht, Tagesleiste, Stundenplan, Bottom Sheet)
+  // Render: Calendar View (Woche + Tag + Monat + Verstellbare Kacheln)
   // =========================================================================
 
   function renderCalendar() {
     const selDate = state.ui.selectedCalDate;
-    els.calSelectedDateLabel.textContent = formatFullDateDE(selDate);
+    const mode = state.ui.calMode || 'week';
+
+    if (mode === 'week') {
+      const kw = getISOWeekNumber(selDate);
+      const d = parseLocalDate(selDate);
+      els.calSelectedDateLabel.textContent = `KW ${kw} · ${MONTH_NAMES_SHORT[d.getMonth()]}`;
+    } else {
+      els.calSelectedDateLabel.textContent = formatFullDateDE(selDate);
+    }
+
+    els.calModeWeekBtn.classList.toggle('active', mode === 'week');
+    els.calModeDayBtn.classList.toggle('active', mode === 'day');
 
     const isMonthOpen = Boolean(state.ui.calMonthOpen);
     els.calMonthDrawer.classList.toggle('open', isMonthOpen);
@@ -854,7 +1115,7 @@
     if (!dayTasks.length) {
       els.calDayTasksStrip.innerHTML = `
         <div class="day-strip-header"><span>${escapeHtml(label)}</span></div>
-        <div class="day-strip-empty">Noch keine Aufgaben für diesen Tag — ziehe eine Aufgabe auf den Stundenplan oder auf einen Monatstag.</div>
+        <div class="day-strip-empty">Keine Aufgaben für diesen Tag — ziehe eine Aufgabe auf einen Tag/Stundenplan oder nach unten zum Entfernen.</div>
       `;
       return;
     }
@@ -866,6 +1127,7 @@
       const hasTime = task.scheduledDate === selDate && task.startMinutes !== null;
       return `
         <div class="day-strip-pill draggable-task ${task.completed ? 'completed' : ''}"
+             data-drag-source="calendar"
              style="border-left-color:${borderColor}"
              data-task-id="${task.id}">
           <span>${escapeHtml(task.title)}</span>
@@ -885,8 +1147,107 @@
   }
 
   function renderCalTimeline() {
+    const mode = state.ui.calMode || 'week';
     const selDate = state.ui.selectedCalDate;
     const today = getLocalDateStr();
+    const startBaseMins = TIMELINE_START_HOUR * 60;
+    const totalHours = TIMELINE_END_HOUR - TIMELINE_START_HOUR;
+
+    if (mode === 'week') {
+      const mondayStr = getMondayStr(selDate);
+      const weekDates = Array.from({ length: 7 }, (_, i) => addDays(mondayStr, i));
+
+      els.calWeekDaysHeader.classList.remove('hidden');
+      els.calWeekDaysHeader.innerHTML =
+        `<div class="week-time-corner">Zeit</div>` +
+        weekDates.map((dStr, idx) => {
+          const dObj = parseLocalDate(dStr);
+          const isToday = dStr === today;
+          const isSel = dStr === selDate;
+          return `
+            <button type="button" class="week-day-head-btn ${isToday ? 'is-today' : ''} ${isSel ? 'is-selected' : ''}"
+                    data-week-jump="${dStr}" title="${formatFullDateDE(dStr)}">
+              <span class="week-day-name">${DAY_NAMES_SHORT[idx]}</span>
+              <span class="week-day-num">${dObj.getDate()}</span>
+            </button>
+          `;
+        }).join('');
+
+      const totalHeight = totalHours * WEEK_HOUR_HEIGHT_PX;
+      const pxPerMin = WEEK_HOUR_HEIGHT_PX / 60;
+
+      let hoursColHtml = `<div class="week-hours-col" style="height:${totalHeight}px">`;
+      for (let h = TIMELINE_START_HOUR; h < TIMELINE_END_HOUR; h++) {
+        const top = (h - TIMELINE_START_HOUR) * WEEK_HOUR_HEIGHT_PX;
+        hoursColHtml += `<div class="week-hour-label" style="top:${top}px">${String(h).padStart(2, '0')}:00</div>`;
+      }
+      hoursColHtml += `</div>`;
+
+      const colsHtml = weekDates.map((dStr) => {
+        const isToday = dStr === today;
+        const dayTasks = state.tasks.filter(
+          (t) => t.scheduledDate === dStr && t.startMinutes !== null
+        );
+        const laidOut = computeDayBlockLayout(dayTasks);
+
+        let hourLines = '';
+        for (let h = TIMELINE_START_HOUR; h < TIMELINE_END_HOUR; h++) {
+          const top = (h - TIMELINE_START_HOUR) * WEEK_HOUR_HEIGHT_PX;
+          hourLines += `<div class="week-hour-cell" style="position:absolute;left:0;right:0;top:${top}px;height:${WEEK_HOUR_HEIGHT_PX}px;"></div>`;
+        }
+
+        let nowLine = '';
+        if (isToday) {
+          const now = new Date();
+          const nowMins = now.getHours() * 60 + now.getMinutes();
+          if (nowMins >= startBaseMins && nowMins <= TIMELINE_END_HOUR * 60) {
+            const nowTop = (nowMins - startBaseMins) * pxPerMin;
+            nowLine = `<div class="now-line is-week-now" style="top:${nowTop}px"></div>`;
+          }
+        }
+
+        const blocksHtml = laidOut.map(({ task, col, totalCols }) => {
+          const list = getListById(task.listId);
+          const color = list ? list.color : '#4f46e5';
+          const dur = task.duration || 30;
+          const top = Math.max(0, (task.startMinutes - startBaseMins) * pxPerMin);
+          const height = Math.max(22, dur * pxPerMin - 2);
+          const leftPct = (col / totalCols) * 100;
+          const widthPct = (1 / totalCols) * 100;
+
+          return `
+            <div class="timebox-block is-week-block draggable-task ${task.completed ? 'completed' : ''}"
+                 data-drag-source="calendar"
+                 data-task-id="${task.id}"
+                 style="top:${top}px; height:${height}px; left:calc(${leftPct}% + 1px); width:calc(${widthPct}% - 2px); border-left-color:${color};">
+              <div class="resize-handle-top" data-resize-top="${task.id}" title="Startzeit anpassen">
+                <div class="resize-pill"></div>
+              </div>
+              <div class="tb-title">${escapeHtml(task.title)}</div>
+              ${height >= 34 && totalCols === 1 ? `<div class="tb-time">${minutesToTimeStr(task.startMinutes)}</div>` : ''}
+              <div class="resize-handle-bottom" data-resize-bottom="${task.id}" title="Dauer anpassen">
+                <div class="resize-pill"></div>
+              </div>
+            </div>
+          `;
+        }).join('');
+
+        return `
+          <div class="week-day-col ${isToday ? 'is-today' : ''}" data-week-date="${dStr}" style="height:${totalHeight}px">
+            ${hourLines}
+            <div class="week-drop-highlight hidden"></div>
+            ${nowLine}
+            ${blocksHtml}
+          </div>
+        `;
+      }).join('');
+
+      els.calTimeline.innerHTML = `<div class="week-timeline-grid">${hoursColHtml}${colsHtml}</div>`;
+      return;
+    }
+
+    // TAG-ANSICHT (Day View mit verstellbaren Kacheln)
+    els.calWeekDaysHeader.classList.add('hidden');
 
     let slotsHtml = '';
     for (let h = TIMELINE_START_HOUR; h <= TIMELINE_END_HOUR; h++) {
@@ -905,29 +1266,36 @@
     const scheduled = state.tasks.filter(
       (t) => t.scheduledDate === selDate && t.startMinutes !== null
     );
-
-    const startBaseMins = TIMELINE_START_HOUR * 60;
+    const laidOut = computeDayBlockLayout(scheduled);
     const pxPerMin = SLOT_HEIGHT_PX / SLOT_MINUTES;
 
-    const blocksHtml = scheduled.map((task) => {
+    const blocksHtml = laidOut.map(({ task, col, totalCols }) => {
       const list = getListById(task.listId);
       const sub = getSublistInfo(task.listId, task.sublistId);
       const color = list ? list.color : '#4f46e5';
       const dur = task.duration || 30;
       const top = Math.max(0, (task.startMinutes - startBaseMins) * pxPerMin);
-      const height = Math.max(28, dur * pxPerMin - 2);
+      const height = Math.max(30, dur * pxPerMin - 2);
       const timeRange = `${minutesToTimeStr(task.startMinutes)}–${minutesToTimeStr(task.startMinutes + dur)}`;
+      const leftPct = (col / totalCols) * 100;
+      const widthPct = (1 / totalCols) * 100;
 
       return `
         <div class="timebox-block draggable-task ${task.completed ? 'completed' : ''}"
+             data-drag-source="calendar"
              data-task-id="${task.id}"
-             style="top:${top}px; height:${height}px; border-left-color:${color};">
+             style="top:${top}px; height:${height}px; left:calc(${leftPct}% + 2px); width:calc(${widthPct}% - 4px); border-left-color:${color};">
+          <div class="resize-handle-top" data-resize-top="${task.id}" title="Oben ziehen: Startzeit & Dauer anpassen">
+            <div class="resize-pill"></div>
+          </div>
           <div class="tb-row">
             <span class="tb-title">${escapeHtml(task.title)}</span>
             <span class="tb-time">${timeRange}</span>
-            <span class="drag-grip drag-grip-compact" data-drag-grip="${task.id}" title="Verschieben">⋮⋮</span>
           </div>
-          ${sub && height >= 44 ? `<div class="tb-sub">↳ ${escapeHtml(sub.name)}</div>` : ''}
+          ${sub && height >= 46 ? `<div class="tb-sub">↳ ${escapeHtml(sub.name)}</div>` : ''}
+          <div class="resize-handle-bottom" data-resize-bottom="${task.id}" title="Unten ziehen: Dauer anpassen">
+            <div class="resize-pill"></div>
+          </div>
         </div>
       `;
     }).join('');
@@ -943,16 +1311,18 @@
     }
 
     els.calTimeline.innerHTML = `
-      ${slotsHtml}
-      ${nowLineHtml}
-      <div class="timeline-blocks-layer">${blocksHtml}</div>
+      <div class="day-timeline-grid">
+        ${slotsHtml}
+        ${nowLineHtml}
+        <div class="timeline-blocks-layer">${blocksHtml}</div>
+      </div>
     `;
   }
 
   function scrollTimelineToDefault() {
     const now = new Date();
     const targetHour = Math.max(TIMELINE_START_HOUR, Math.min(now.getHours() - 1, 18));
-    const pxPerHour = SLOT_HEIGHT_PX * 2;
+    const pxPerHour = state.ui.calMode === 'week' ? WEEK_HOUR_HEIGHT_PX : SLOT_HEIGHT_PX * 2;
     const offset = Math.max(0, (targetHour - TIMELINE_START_HOUR) * pxPerHour);
     els.calDayScroll.scrollTop = offset;
   }
@@ -962,7 +1332,6 @@
     const today = getLocalDateStr();
     const activeMainId = (sf.type === 'main' || sf.type === 'sub') ? sf.listId : null;
 
-    // Zeile 1: Hauptfilter
     const pills = [
       { type: 'myday', listId: null, label: '☀️ Mein Tag' },
       { type: 'all', listId: null, label: '📋 Alle' }
@@ -982,7 +1351,6 @@
       `;
     }).join('');
 
-    // Zeile 2: Unterlisten-Filter im Bottom Sheet, falls Hauptliste mit Unterlisten aktiv
     const activeMainList = activeMainId ? getListById(activeMainId) : null;
     if (activeMainList && activeMainList.sublists && activeMainList.sublists.length > 0) {
       els.sheetSubfilterBar.classList.remove('hidden');
@@ -1035,12 +1403,12 @@
       }
 
       return `
-        <div class="sheet-task-item draggable-task" data-task-id="${task.id}">
+        <div class="sheet-task-item draggable-task" data-drag-source="sheet" data-task-id="${task.id}">
           <div class="task-content">
             <div class="task-title">${escapeHtml(task.title)}</div>
             ${badges.length ? `<div class="task-meta">${badges.join('')}</div>` : ''}
           </div>
-          <span class="drag-grip" data-drag-grip="${task.id}" title="Ziehen auf Monatstag oder Stundenplan">⋮⋮</span>
+          <span class="drag-grip" data-drag-grip="${task.id}" title="In Kalender ziehen">⋮⋮</span>
         </div>
       `;
     }).join('');
@@ -1069,7 +1437,7 @@
       els.calBottomSheet.style.height = `${SHEET_MIN_HEIGHT}px`;
       els.sheetToggleIcon.textContent = '▴';
     } else {
-      const clamped = Math.max(110, Math.min(state.ui.sheetHeight || 240, maxH));
+      const clamped = Math.max(110, Math.min(state.ui.sheetHeight || 230, maxH));
       els.calBottomSheet.style.height = `${clamped}px`;
       els.sheetToggleIcon.textContent = '▾';
     }
@@ -1170,13 +1538,150 @@
   }
 
   // =========================================================================
-  // Drag & Drop Engine (Rechter großer Griff + gesamte Aufgabenkarte!)
+  // Resize Engine für Timebox-Kacheln (oben & unten ziehen in Woche & Tag)
+  // =========================================================================
+
+  const resizeState = {
+    active: false,
+    edge: null, // 'top' | 'bottom'
+    taskId: null,
+    blockEl: null,
+    startY: 0,
+    initialStart: 0,
+    fixedEnd: 0,
+    initialDuration: 0,
+    currentStart: 0,
+    currentDuration: 0,
+    pxPerMin: 1,
+    lastSnapped: null
+  };
+
+  function startTileResize(edge, taskId, blockEl, clientX, clientY) {
+    const task = state.tasks.find((t) => t.id === taskId);
+    if (!task || task.startMinutes === null) return;
+
+    const isWeek = state.ui.calMode === 'week';
+    const pxPerMin = isWeek ? (WEEK_HOUR_HEIGHT_PX / 60) : (SLOT_HEIGHT_PX / SLOT_MINUTES);
+    const dur = task.duration || 30;
+
+    resizeState.active = true;
+    resizeState.edge = edge;
+    resizeState.taskId = taskId;
+    resizeState.blockEl = blockEl;
+    resizeState.startY = clientY;
+    resizeState.initialStart = task.startMinutes;
+    resizeState.fixedEnd = task.startMinutes + dur;
+    resizeState.initialDuration = dur;
+    resizeState.currentStart = task.startMinutes;
+    resizeState.currentDuration = dur;
+    resizeState.pxPerMin = pxPerMin;
+    resizeState.lastSnapped = edge === 'top' ? task.startMinutes : dur;
+
+    drag.suppressNextClick = true;
+    blockEl.classList.add('is-resizing-tile');
+    if (navigator.vibrate) navigator.vibrate(12);
+
+    const sStr = minutesToTimeStr(task.startMinutes);
+    const eStr = minutesToTimeStr(task.startMinutes + dur);
+    els.dragGhost.innerHTML = `
+      <div class="drag-ghost-title">${escapeHtml(task.title)}</div>
+      <div class="drag-ghost-target" id="dragGhostTarget">${sStr} – ${eStr} (${formatDurationLabel(dur)})</div>
+    `;
+    els.dragGhost.style.left = `${clientX}px`;
+    els.dragGhost.style.top = `${clientY}px`;
+    els.dragGhost.classList.remove('hidden');
+  }
+
+  function updateTileResize(clientX, clientY) {
+    if (!resizeState.active) return;
+
+    const dy = clientY - resizeState.startY;
+    const rawDeltaMins = dy / resizeState.pxPerMin;
+    const snappedDelta = Math.round(rawDeltaMins / 15) * 15;
+    const startBaseMins = TIMELINE_START_HOUR * 60;
+    const endBaseMins = TIMELINE_END_HOUR * 60;
+
+    if (resizeState.edge === 'top') {
+      const minStart = startBaseMins;
+      const maxStart = resizeState.fixedEnd - 15;
+      const nextStart = Math.max(minStart, Math.min(maxStart, resizeState.initialStart + snappedDelta));
+      const nextDur = resizeState.fixedEnd - nextStart;
+
+      if (nextStart !== resizeState.lastSnapped) {
+        if (navigator.vibrate) navigator.vibrate(6);
+        resizeState.lastSnapped = nextStart;
+      }
+
+      resizeState.currentStart = nextStart;
+      resizeState.currentDuration = nextDur;
+
+      const topPx = (nextStart - startBaseMins) * resizeState.pxPerMin;
+      const heightPx = Math.max(22, nextDur * resizeState.pxPerMin - 2);
+      resizeState.blockEl.style.top = `${topPx}px`;
+      resizeState.blockEl.style.height = `${heightPx}px`;
+    } else {
+      const maxDur = endBaseMins - resizeState.initialStart;
+      const nextDur = Math.max(15, Math.min(maxDur, resizeState.initialDuration + snappedDelta));
+
+      if (nextDur !== resizeState.lastSnapped) {
+        if (navigator.vibrate) navigator.vibrate(6);
+        resizeState.lastSnapped = nextDur;
+      }
+
+      resizeState.currentDuration = nextDur;
+      const heightPx = Math.max(22, nextDur * resizeState.pxPerMin - 2);
+      resizeState.blockEl.style.height = `${heightPx}px`;
+    }
+
+    const sStr = minutesToTimeStr(resizeState.currentStart);
+    const eStr = minutesToTimeStr(resizeState.currentStart + resizeState.currentDuration);
+    const label = `${sStr} – ${eStr} (${formatDurationLabel(resizeState.currentDuration)})`;
+
+    const timeEl = resizeState.blockEl.querySelector('.tb-time');
+    if (timeEl) {
+      timeEl.textContent = state.ui.calMode === 'week' ? sStr : `${sStr}–${eStr}`;
+    }
+
+    els.dragGhost.style.left = `${clientX}px`;
+    els.dragGhost.style.top = `${clientY}px`;
+    const targetEl = document.getElementById('dragGhostTarget');
+    if (targetEl) targetEl.textContent = label;
+  }
+
+  function finishTileResize() {
+    if (!resizeState.active) return;
+
+    const task = state.tasks.find((t) => t.id === resizeState.taskId);
+    if (task) {
+      task.startMinutes = resizeState.currentStart;
+      task.duration = resizeState.currentDuration;
+      saveState();
+      const sStr = minutesToTimeStr(task.startMinutes);
+      const eStr = minutesToTimeStr(task.startMinutes + task.duration);
+      showToast(`${sStr} – ${eStr} (${formatDurationLabel(task.duration)})`);
+    }
+
+    if (resizeState.blockEl) {
+      resizeState.blockEl.classList.remove('is-resizing-tile');
+    }
+    els.dragGhost.classList.add('hidden');
+    resizeState.active = false;
+    resizeState.blockEl = null;
+    resizeState.taskId = null;
+
+    renderCalendar();
+    setTimeout(() => { drag.suppressNextClick = false; }, 120);
+  }
+
+  // =========================================================================
+  // Drag & Drop Engine (Monat, Woche, Tag + Ziehen nach unten zum Entfernen)
   // =========================================================================
 
   const drag = {
     pending: false,
     active: false,
     taskId: null,
+    dragSource: 'sheet', // 'calendar' | 'sheet'
     sourceEl: null,
     startX: 0,
     startY: 0,
@@ -1187,7 +1692,9 @@
     autoScrollRaf: null,
     suppressNextClick: false,
     hoveredMonthCell: null,
-    hoveredSlot: null
+    hoveredSlot: null,
+    hoveredWeekDrop: null, // { dateStr, startMinutes }
+    hoveredBottomSheetRemove: false
   };
 
   function clearDropHighlights() {
@@ -1199,24 +1706,34 @@
       drag.hoveredSlot.classList.remove('is-drop-target');
       drag.hoveredSlot = null;
     }
+    document.querySelectorAll('.week-drop-highlight').forEach((el) => el.classList.add('hidden'));
+    drag.hoveredWeekDrop = null;
+
+    if (drag.hoveredBottomSheetRemove) {
+      els.calBottomSheet.classList.remove('is-drop-target');
+      els.sheetRemoveDropBanner.classList.add('hidden');
+      drag.hoveredBottomSheetRemove = false;
+    }
+
     clearTimeout(drag.monthOpenHoverTimer);
     drag.monthOpenHoverTimer = null;
   }
 
-  function startTaskDrag(taskId, x, y) {
+  function startTaskDrag(taskId, dragSource, x, y) {
     const task = state.tasks.find((t) => t.id === taskId);
     if (!task) return;
 
     drag.pending = false;
     drag.active = true;
     drag.taskId = taskId;
+    drag.dragSource = dragSource || 'sheet';
     drag.suppressNextClick = true;
     if (drag.sourceEl) drag.sourceEl.classList.add('is-dragging-source');
     if (navigator.vibrate) navigator.vibrate(15);
 
     els.dragGhost.innerHTML = `
       <div class="drag-ghost-title">${escapeHtml(task.title)}</div>
-      <div class="drag-ghost-target" id="dragGhostTarget">Auf Monatstag oder Uhrzeit ziehen</div>
+      <div class="drag-ghost-target" id="dragGhostTarget">Auf Tag oder Uhrzeit ziehen</div>
     `;
     els.dragGhost.classList.remove('hidden');
     updateDragPosition(x, y);
@@ -1234,7 +1751,9 @@
 
     const monthCell = elUnder ? elUnder.closest('.month-day-cell[data-month-date]') : null;
     const slotEl = elUnder ? elUnder.closest('.timeline-slot[data-slot-minutes]') : null;
+    const weekColEl = elUnder ? elUnder.closest('.week-day-col[data-week-date]') : null;
     const monthToggleEl = elUnder ? elUnder.closest('#calMonthToggleBtn') : null;
+    const bottomSheetEl = elUnder ? elUnder.closest('#calBottomSheet') : null;
 
     if (drag.hoveredMonthCell && drag.hoveredMonthCell !== monthCell) {
       drag.hoveredMonthCell.classList.remove('is-drop-target');
@@ -1244,7 +1763,27 @@
       drag.hoveredSlot.classList.remove('is-drop-target');
       drag.hoveredSlot = null;
     }
+    document.querySelectorAll('.week-drop-highlight').forEach((el) => el.classList.add('hidden'));
+    drag.hoveredWeekDrop = null;
 
+    // 1. Ziehen aus dem Kalender nach unten in den Aufgabenbereich (#calBottomSheet) -> ohne Dialog entfernen!
+    if (bottomSheetEl && drag.dragSource === 'calendar') {
+      if (!drag.hoveredBottomSheetRemove) {
+        drag.hoveredBottomSheetRemove = true;
+        els.calBottomSheet.classList.add('is-drop-target');
+        els.sheetRemoveDropBanner.classList.remove('hidden');
+      }
+      if (targetLabelEl) {
+        targetLabelEl.textContent = '→ Aus Kalender entfernen (in Aufgaben legen)';
+      }
+      return;
+    } else if (drag.hoveredBottomSheetRemove) {
+      drag.hoveredBottomSheetRemove = false;
+      els.calBottomSheet.classList.remove('is-drop-target');
+      els.sheetRemoveDropBanner.classList.add('hidden');
+    }
+
+    // 2. Schweben über Monat-Button öffnet Monatsansicht
     if (monthToggleEl && !state.ui.calMonthOpen) {
       if (!drag.monthOpenHoverTimer) {
         drag.monthOpenHoverTimer = setTimeout(() => {
@@ -1259,6 +1798,7 @@
       drag.monthOpenHoverTimer = null;
     }
 
+    // 3. Monatstag als Ziel
     if (monthCell) {
       monthCell.classList.add('is-drop-target');
       drag.hoveredMonthCell = monthCell;
@@ -1266,15 +1806,49 @@
       if (targetLabelEl) {
         targetLabelEl.textContent = `→ ${formatShortDateDE(dStr)} (Mein Tag & Kalender)`;
       }
-    } else if (slotEl) {
+      return;
+    }
+
+    // 4. Wochenansicht-Spalte als Ziel (15-Minuten-Raster)
+    if (weekColEl) {
+      const rect = weekColEl.getBoundingClientRect();
+      const relY = Math.max(0, Math.min(rect.height - 8, y - rect.top));
+      const pxPerMin = WEEK_HOUR_HEIGHT_PX / 60;
+      const task = state.tasks.find((t) => t.id === drag.taskId);
+      const dur = task ? (task.duration || 30) : 30;
+      const rawMins = TIMELINE_START_HOUR * 60 + relY / pxPerMin;
+      const maxStart = TIMELINE_END_HOUR * 60 - dur;
+      const snappedMins = Math.max(TIMELINE_START_HOUR * 60, Math.min(maxStart, Math.round(rawMins / 15) * 15));
+      const dateStr = weekColEl.getAttribute('data-week-date');
+
+      drag.hoveredWeekDrop = { dateStr, startMinutes: snappedMins };
+      const highlight = weekColEl.querySelector('.week-drop-highlight');
+      if (highlight) {
+        highlight.style.top = `${(snappedMins - TIMELINE_START_HOUR * 60) * pxPerMin}px`;
+        highlight.style.height = `${Math.max(20, dur * pxPerMin - 2)}px`;
+        highlight.classList.remove('hidden');
+      }
+      if (targetLabelEl) {
+        targetLabelEl.textContent = `→ ${formatShortDateDE(dateStr)}, ${minutesToTimeStr(snappedMins)} Uhr`;
+      }
+      return;
+    }
+
+    // 5. Tagesansicht-Zeitslot als Ziel
+    if (slotEl) {
       slotEl.classList.add('is-drop-target');
       drag.hoveredSlot = slotEl;
       const mins = Number(slotEl.getAttribute('data-slot-minutes'));
       if (targetLabelEl) {
         targetLabelEl.textContent = `→ ${minutesToTimeStr(mins)} Uhr einplanen`;
       }
-    } else if (targetLabelEl) {
-      targetLabelEl.textContent = 'Auf Monatstag oder Uhrzeit ziehen';
+      return;
+    }
+
+    if (targetLabelEl) {
+      targetLabelEl.textContent = drag.dragSource === 'calendar'
+        ? 'Auf Tag/Uhrzeit ziehen oder nach unten zum Entfernen'
+        : 'Auf Monatstag, Wochentag oder Uhrzeit ziehen';
     }
   }
 
@@ -1303,7 +1877,19 @@
     if (drag.active && drag.taskId) {
       const task = state.tasks.find((t) => t.id === drag.taskId);
       if (task) {
-        if (drag.hoveredMonthCell) {
+        if (drag.hoveredBottomSheetRemove && drag.dragSource === 'calendar') {
+          // Direkt ohne Dialog aus dem Kalender herausnehmen!
+          const selDate = state.ui.selectedCalDate;
+          task.scheduledDate = null;
+          task.startMinutes = null;
+          task.dueDate = null;
+          if (task.manualMyDayDate === selDate) {
+            task.manualMyDayDate = null;
+          }
+          saveState();
+          renderCalendar();
+          showToast(`„${task.title}“ aus Kalender entfernt`);
+        } else if (drag.hoveredMonthCell) {
           const targetDate = drag.hoveredMonthCell.getAttribute('data-month-date');
           task.dueDate = targetDate;
           if (task.scheduledDate && task.scheduledDate !== targetDate) {
@@ -1312,6 +1898,14 @@
           saveState();
           renderCalendar();
           showToast(`„${task.title}“ auf ${formatShortDateDE(targetDate)} geplant`);
+        } else if (drag.hoveredWeekDrop) {
+          const { dateStr, startMinutes } = drag.hoveredWeekDrop;
+          task.scheduledDate = dateStr;
+          task.startMinutes = startMinutes;
+          task.dueDate = dateStr;
+          saveState();
+          renderCalendar();
+          showToast(`„${task.title}“ am ${formatShortDateDE(dateStr)} um ${minutesToTimeStr(startMinutes)} Uhr eingeplant`);
         } else if (drag.hoveredSlot) {
           const slotMins = Number(drag.hoveredSlot.getAttribute('data-slot-minutes'));
           task.scheduledDate = state.ui.selectedCalDate;
@@ -1339,32 +1933,59 @@
     els.calendarView.addEventListener('pointerdown', (e) => {
       if (e.button !== undefined && e.button !== 0) return;
 
+      // 1. Prüfe zuerst Resize-Handles oben/unten an den Timebox-Kacheln
+      const resizeTop = e.target.closest('[data-resize-top]');
+      if (resizeTop) {
+        e.preventDefault();
+        e.stopPropagation();
+        const taskId = resizeTop.getAttribute('data-resize-top');
+        const blockEl = resizeTop.closest('.timebox-block');
+        startTileResize('top', taskId, blockEl, e.clientX, e.clientY);
+        return;
+      }
+
+      const resizeBottom = e.target.closest('[data-resize-bottom]');
+      if (resizeBottom) {
+        e.preventDefault();
+        e.stopPropagation();
+        const taskId = resizeBottom.getAttribute('data-resize-bottom');
+        const blockEl = resizeBottom.closest('.timebox-block');
+        startTileResize('bottom', taskId, blockEl, e.clientX, e.clientY);
+        return;
+      }
+
+      // 2. Prüfe Task-Drag (Griff oder gesamte Aufgabenkarte)
       const grip = e.target.closest('[data-drag-grip]');
       const draggable = e.target.closest('.draggable-task[data-task-id]');
       if (!draggable) return;
 
       const taskId = draggable.getAttribute('data-task-id');
+      const dragSource = draggable.getAttribute('data-drag-source') || 'sheet';
       drag.startX = e.clientX;
       drag.startY = e.clientY;
       drag.taskId = taskId;
+      drag.dragSource = dragSource;
       drag.sourceEl = draggable;
       clearTimeout(drag.holdTimer);
 
       if (grip || e.pointerType === 'mouse') {
-        // Rechter Griff (Touch & Maus) ODER gesamte Karte per Maus -> sofortiges Ziehen!
         if (grip) e.preventDefault();
         drag.pending = true;
       } else {
-        // Gesamte Aufgabenkarte per Touch -> sehr kurzes Halten (160ms) hebt die Karte an,
-        // schnelles Scrollen und normales Tippen funktionieren weiter einwandfrei.
         drag.pending = false;
         drag.holdTimer = setTimeout(() => {
-          startTaskDrag(taskId, drag.startX, drag.startY);
+          startTaskDrag(taskId, dragSource, drag.startX, drag.startY);
         }, 160);
       }
     });
 
     window.addEventListener('pointermove', (e) => {
+      if (resizeState.active) {
+        e.preventDefault();
+        updateTileResize(e.clientX, e.clientY);
+        return;
+      }
+
       if (drag.active) {
         e.preventDefault();
         updateDragPosition(e.clientX, e.clientY);
@@ -1373,7 +1994,7 @@
 
       const dist = Math.hypot(e.clientX - drag.startX, e.clientY - drag.startY);
       if (drag.pending && dist > 5) {
-        startTaskDrag(drag.taskId, e.clientX, e.clientY);
+        startTaskDrag(drag.taskId, drag.dragSource, e.clientX, e.clientY);
       } else if (drag.holdTimer && dist > 10) {
         clearTimeout(drag.holdTimer);
         drag.holdTimer = null;
@@ -1381,16 +2002,206 @@
     });
 
     window.addEventListener('pointerup', () => {
+      if (resizeState.active) finishTileResize();
       if (drag.active || drag.pending || drag.holdTimer) finishTaskDrag();
     });
 
     window.addEventListener('pointercancel', () => {
+      if (resizeState.active) finishTileResize();
       if (drag.active || drag.pending || drag.holdTimer) finishTaskDrag();
     });
 
     window.addEventListener('touchmove', (e) => {
-      if (drag.active) e.preventDefault();
+      if (drag.active || resizeState.active) e.preventDefault();
     }, { passive: false });
+  }
+
+  // =========================================================================
+  // Pomodoro Timer Engine
+  // =========================================================================
+
+  const POMO_RING_CIRCUMFERENCE = 2 * Math.PI * 96; // ~603.19
+  const pomoRuntime = {
+    running: false,
+    remainingSec: (state.ui.pomo.focusMins || 25) * 60,
+    totalSec: (state.ui.pomo.focusMins || 25) * 60,
+    endTimestamp: null,
+    intervalId: null
+  };
+
+  function getPomoModeDurationSec(mode) {
+    const p = state.ui.pomo;
+    if (mode === 'short') return (Math.max(1, Number(p.shortMins) || 5)) * 60;
+    if (mode === 'long') return (Math.max(1, Number(p.longMins) || 15)) * 60;
+    return (Math.max(1, Number(p.focusMins) || 25)) * 60;
+  }
+
+  function formatCountdown(sec) {
+    const s = Math.max(0, Math.ceil(sec));
+    const mm = String(Math.floor(s / 60)).padStart(2, '0');
+    const ss = String(s % 60).padStart(2, '0');
+    return `${mm}:${ss}`;
+  }
+
+  function playPomoChime() {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return;
+      const ctx = new AudioCtx();
+      const notes = [523.25, 659.25, 783.99];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        const start = ctx.currentTime + idx * 0.16;
+        gain.gain.setValueAtTime(0.001, start);
+        gain.gain.exponentialRampToValueAtTime(0.16, start + 0.03);
+        gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.45);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(start);
+        osc.stop(start + 0.48);
+      });
+    } catch (_) {}
+  }
+
+  function setPomoMode(mode, autoReset = true) {
+    state.ui.pomo.mode = mode;
+    saveState();
+    if (autoReset) {
+      pausePomoTimer();
+      const dur = getPomoModeDurationSec(mode);
+      pomoRuntime.totalSec = dur;
+      pomoRuntime.remainingSec = dur;
+    }
+    renderPomodoroView();
+  }
+
+  function startPomoTimer() {
+    if (pomoRuntime.running) return;
+    pomoRuntime.running = true;
+    pomoRuntime.endTimestamp = Date.now() + pomoRuntime.remainingSec * 1000;
+    pomoRuntime.intervalId = setInterval(tickPomoTimer, 250);
+    renderPomodoroView();
+  }
+
+  function pausePomoTimer() {
+    if (pomoRuntime.running && pomoRuntime.endTimestamp) {
+      pomoRuntime.remainingSec = Math.max(0, Math.ceil((pomoRuntime.endTimestamp - Date.now()) / 1000));
+    }
+    pomoRuntime.running = false;
+    pomoRuntime.endTimestamp = null;
+    clearInterval(pomoRuntime.intervalId);
+    pomoRuntime.intervalId = null;
+    renderPomodoroView();
+  }
+
+  function resetPomoTimer() {
+    pausePomoTimer();
+    const dur = getPomoModeDurationSec(state.ui.pomo.mode);
+    pomoRuntime.totalSec = dur;
+    pomoRuntime.remainingSec = dur;
+    renderPomodoroView();
+  }
+
+  function handlePomoPhaseComplete(skipped = false) {
+    pausePomoTimer();
+    const today = getLocalDateStr();
+    if (state.ui.pomo.completedTodayDate !== today) {
+      state.ui.pomo.completedTodayDate = today;
+      state.ui.pomo.completedRoundsToday = 0;
+    }
+
+    if (!skipped) {
+      playPomoChime();
+      if (navigator.vibrate) navigator.vibrate([120, 60, 120]);
+    }
+
+    const curMode = state.ui.pomo.mode;
+    if (curMode === 'focus') {
+      if (!skipped) {
+        state.ui.pomo.completedRoundsToday += 1;
+        saveState();
+      }
+      const nextMode = (state.ui.pomo.completedRoundsToday > 0 && state.ui.pomo.completedRoundsToday % 4 === 0)
+        ? 'long'
+        : 'short';
+      showToast(skipped ? 'Wechsel zur Pause' : '🍅 Fokus-Runde geschafft! Zeit für eine Pause.');
+      setPomoMode(nextMode, true);
+    } else {
+      showToast(skipped ? 'Wechsel zur Fokuszeit' : 'Pause beendet — bereit für die nächste Fokus-Runde!');
+      setPomoMode('focus', true);
+    }
+  }
+
+  function tickPomoTimer() {
+    if (!pomoRuntime.running || !pomoRuntime.endTimestamp) return;
+    const leftSec = Math.ceil((pomoRuntime.endTimestamp - Date.now()) / 1000);
+    if (leftSec <= 0) {
+      pomoRuntime.remainingSec = 0;
+      handlePomoPhaseComplete(false);
+      return;
+    }
+    pomoRuntime.remainingSec = leftSec;
+    updatePomoClockUI();
+  }
+
+  function updatePomoClockUI() {
+    const timeStr = formatCountdown(pomoRuntime.remainingSec);
+    els.pomoTimeDisplay.textContent = timeStr;
+    els.pomoTabBadge.textContent = timeStr;
+    els.pomoTabBadge.classList.toggle('hidden', !pomoRuntime.running);
+
+    const ratio = pomoRuntime.totalSec > 0
+      ? Math.max(0, Math.min(1, pomoRuntime.remainingSec / pomoRuntime.totalSec))
+      : 1;
+    const offset = POMO_RING_CIRCUMFERENCE * (1 - ratio);
+    els.pomoRingProgress.style.strokeDashoffset = String(offset);
+  }
+
+  function renderPomodoroView() {
+    const p = state.ui.pomo;
+    const today = getLocalDateStr();
+    if (p.completedTodayDate !== today) {
+      p.completedTodayDate = today;
+      p.completedRoundsToday = 0;
+    }
+
+    document.querySelectorAll('.pomo-mode-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.getAttribute('data-pomo-mode') === p.mode);
+    });
+
+    const isBreak = p.mode === 'short' || p.mode === 'long';
+    els.pomoRingProgress.classList.toggle('is-break', isBreak);
+    els.pomoPhaseLabel.textContent =
+      p.mode === 'short' ? 'Kurze Pause' : (p.mode === 'long' ? 'Lange Pause' : 'Fokuszeit');
+    els.pomoRoundLabel.textContent = `🍅 Heute: ${p.completedRoundsToday} Runde${p.completedRoundsToday === 1 ? '' : 'n'}`;
+    els.pomoStartPauseBtn.textContent = pomoRuntime.running ? 'Pause' : 'Start';
+
+    els.pomoFocusMins.value = p.focusMins || 25;
+    els.pomoShortMins.value = p.shortMins || 5;
+    els.pomoLongMins.value = p.longMins || 15;
+
+    // Offene Aufgaben in Auswahl laden
+    const openTasks = state.tasks.filter((t) => !t.completed);
+    let opts = `<option value="">— Keine Aufgabe verknüpft —</option>`;
+    openTasks.forEach((t) => {
+      const list = getListById(t.listId);
+      const prefix = list ? `[${list.name}] ` : '';
+      opts += `<option value="${t.id}">${escapeHtml(prefix + t.title)}</option>`;
+    });
+    els.pomoTaskSelect.innerHTML = opts;
+    if (p.taskId && openTasks.some((t) => t.id === p.taskId)) {
+      els.pomoTaskSelect.value = p.taskId;
+      els.pomoCompleteTaskBtn.classList.remove('hidden');
+    } else {
+      p.taskId = '';
+      els.pomoTaskSelect.value = '';
+      els.pomoCompleteTaskBtn.classList.add('hidden');
+    }
+
+    updatePomoClockUI();
   }
 
   // =========================================================================
@@ -1491,8 +2302,10 @@
   function renderAll() {
     if (state.ui.activeView === 'tasks') {
       renderTasksView();
-    } else {
+    } else if (state.ui.activeView === 'calendar') {
       renderCalendar();
+    } else {
+      renderPomodoroView();
     }
   }
 
@@ -1503,6 +2316,7 @@
   function bindEvents() {
     els.tabTasks.addEventListener('click', () => setActiveView('tasks'));
     els.tabCalendar.addEventListener('click', () => setActiveView('calendar'));
+    els.tabPomodoro.addEventListener('click', () => setActiveView('pomodoro'));
 
     els.themeToggleBtn.addEventListener('click', () => {
       state.ui.theme = state.ui.theme === 'dark' ? 'light' : 'dark';
@@ -1523,8 +2337,17 @@
       });
     });
 
-    // Direkte Hauptlisten-Leiste oben
-    els.topMainListsBar.addEventListener('click', (e) => {
+    // 3-teiliges System: Ebene 1 (Systemische Listen)
+    els.topSystemListsBar.addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-top-key]');
+      if (!chip) return;
+      state.ui.taskFilter = { type: chip.getAttribute('data-top-key'), listId: null, sublistId: null };
+      saveState();
+      renderTasksView();
+    });
+
+    // 3-teiliges System: Ebene 2 (Eigene Hauptlisten)
+    els.topCustomListsBar.addEventListener('click', (e) => {
       const addBtn = e.target.closest('[data-top-action="add-main"]');
       if (addBtn) {
         openListModal({ mode: 'add-main' });
@@ -1536,14 +2359,12 @@
       const key = chip.getAttribute('data-top-key');
       if (key.startsWith('main:')) {
         state.ui.taskFilter = { type: 'main', listId: key.slice(5), sublistId: null };
-      } else {
-        state.ui.taskFilter = { type: key, listId: null, sublistId: null };
+        saveState();
+        renderTasksView();
       }
-      saveState();
-      renderTasksView();
     });
 
-    // Direkte Unterlisten-Leiste oben
+    // 3-teiliges System: Ebene 3 (Unterlisten)
     els.topSublistsBar.addEventListener('click', (e) => {
       const addSubBtn = e.target.closest('[data-top-add-sub]');
       if (addSubBtn) {
@@ -1569,7 +2390,6 @@
       }
     });
 
-    // Aktive Haupt- oder Unterliste über Stift-Button bearbeiten
     els.editActiveListBtn.addEventListener('click', () => {
       const f = state.ui.taskFilter;
       if (f.type === 'main' && f.listId) {
@@ -1628,7 +2448,7 @@
       renderTasksView();
     });
 
-    // Aufgabe schnell hinzufügen (ohne Datum)
+    // Aufgabe schnell hinzufügen
     els.quickAddForm.addEventListener('submit', (e) => {
       e.preventDefault();
       const title = els.quickAddInput.value.trim();
@@ -1674,6 +2494,8 @@
 
     // Aufgabenliste Klicks
     els.tasksListContainer.addEventListener('click', (e) => {
+      if (suppressTaskCardClick) return;
+
       const checkBtn = e.target.closest('[data-toggle-check]');
       if (checkBtn) {
         e.stopPropagation();
@@ -1691,21 +2513,37 @@
       if (card) openTaskModal(card.getAttribute('data-task-id'));
     });
 
-    // Kalender Navigation
-    els.calPrevDayBtn.addEventListener('click', () => {
-      state.ui.selectedCalDate = addDays(state.ui.selectedCalDate, -1);
+    // Kalender Navigation (Woche / Tag)
+    els.calPrevBtn.addEventListener('click', () => {
+      const step = state.ui.calMode === 'week' ? -7 : -1;
+      state.ui.selectedCalDate = addDays(state.ui.selectedCalDate, step);
       const d = parseLocalDate(state.ui.selectedCalDate);
       state.ui.calMonthYear = { year: d.getFullYear(), month: d.getMonth() };
       saveState();
       renderCalendar();
     });
 
-    els.calNextDayBtn.addEventListener('click', () => {
-      state.ui.selectedCalDate = addDays(state.ui.selectedCalDate, 1);
+    els.calNextBtn.addEventListener('click', () => {
+      const step = state.ui.calMode === 'week' ? 7 : 1;
+      state.ui.selectedCalDate = addDays(state.ui.selectedCalDate, step);
       const d = parseLocalDate(state.ui.selectedCalDate);
       state.ui.calMonthYear = { year: d.getFullYear(), month: d.getMonth() };
       saveState();
       renderCalendar();
+    });
+
+    els.calModeWeekBtn.addEventListener('click', () => {
+      state.ui.calMode = 'week';
+      saveState();
+      renderCalendar();
+      scrollTimelineToDefault();
+    });
+
+    els.calModeDayBtn.addEventListener('click', () => {
+      state.ui.calMode = 'day';
+      saveState();
+      renderCalendar();
+      scrollTimelineToDefault();
     });
 
     els.calTodayBtn.addEventListener('click', () => {
@@ -1753,14 +2591,24 @@
       renderCalendar();
     });
 
+    els.calWeekDaysHeader.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-week-jump]');
+      if (!btn) return;
+      state.ui.selectedCalDate = btn.getAttribute('data-week-jump');
+      state.ui.calMode = 'day';
+      saveState();
+      renderCalendar();
+      scrollTimelineToDefault();
+    });
+
     els.calendarView.addEventListener('click', (e) => {
       if (drag.suppressNextClick) return;
-      if (e.target.closest('[data-drag-grip]')) return;
+      if (e.target.closest('[data-drag-grip]') || e.target.closest('.resize-handle-top') || e.target.closest('.resize-handle-bottom')) return;
       const taskEl = e.target.closest('.draggable-task[data-task-id]');
       if (taskEl) openTaskModal(taskEl.getAttribute('data-task-id'));
     });
 
-    // Bottom Sheet Filter (Hauptlisten & Unterlisten)
+    // Bottom Sheet Filter
     els.sheetFilterBar.addEventListener('click', (e) => {
       const pill = e.target.closest('[data-sheet-filter]');
       if (!pill) return;
@@ -1782,6 +2630,57 @@
       saveState();
       renderBottomSheet();
     });
+
+    // Pomodoro Events
+    document.querySelectorAll('.pomo-mode-btn').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        setPomoMode(btn.getAttribute('data-pomo-mode'), true);
+      });
+    });
+
+    els.pomoStartPauseBtn.addEventListener('click', () => {
+      if (pomoRuntime.running) pausePomoTimer();
+      else startPomoTimer();
+    });
+
+    els.pomoResetBtn.addEventListener('click', resetPomoTimer);
+    els.pomoSkipBtn.addEventListener('click', () => handlePomoPhaseComplete(true));
+
+    els.pomoTaskSelect.addEventListener('change', () => {
+      state.ui.pomo.taskId = els.pomoTaskSelect.value || '';
+      saveState();
+      els.pomoCompleteTaskBtn.classList.toggle('hidden', !state.ui.pomo.taskId);
+    });
+
+    els.pomoCompleteTaskBtn.addEventListener('click', () => {
+      const tid = state.ui.pomo.taskId;
+      if (!tid) return;
+      const task = state.tasks.find((t) => t.id === tid);
+      if (task) {
+        task.completed = true;
+        state.ui.pomo.taskId = '';
+        saveState();
+        renderPomodoroView();
+        showToast(`✓ „${task.title}“ abgehakt`);
+      }
+    });
+
+    function onPomoDurationChange() {
+      state.ui.pomo.focusMins = Math.max(1, Math.min(120, Number(els.pomoFocusMins.value) || 25));
+      state.ui.pomo.shortMins = Math.max(1, Math.min(45, Number(els.pomoShortMins.value) || 5));
+      state.ui.pomo.longMins = Math.max(1, Math.min(60, Number(els.pomoLongMins.value) || 15));
+      saveState();
+      if (!pomoRuntime.running) {
+        const dur = getPomoModeDurationSec(state.ui.pomo.mode);
+        pomoRuntime.totalSec = dur;
+        pomoRuntime.remainingSec = dur;
+        updatePomoClockUI();
+      }
+    }
+
+    els.pomoFocusMins.addEventListener('change', onPomoDurationChange);
+    els.pomoShortMins.addEventListener('change', onPomoDurationChange);
+    els.pomoLongMins.addEventListener('change', onPomoDurationChange);
 
     // Task Detail Modal
     els.closeTaskModalBtn.addEventListener('click', closeTaskModal);
@@ -2051,8 +2950,14 @@
   updateOnlineStatus();
   bindEvents();
   initViewSwipe();
+  initTaskCardSwipe();
   initBottomSheetResize();
   initDragAndDrop();
   initPWA();
+
+  const initialDur = getPomoModeDurationSec(state.ui.pomo.mode || 'focus');
+  pomoRuntime.totalSec = initialDur;
+  pomoRuntime.remainingSec = initialDur;
+
   setActiveView(state.ui.activeView || 'tasks');
 })();
