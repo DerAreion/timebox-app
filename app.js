@@ -2815,7 +2815,7 @@
 
     // Aufgabenliste Klicks
     els.tasksListContainer.addEventListener('click', (e) => {
-      if (suppressTaskCardClick) return;
+      if (suppressTaskCardClick || e.target.closest('[data-task-reorder-grip]')) return;
 
       const checkBtn = e.target.closest('[data-toggle-check]');
       if (checkBtn) {
@@ -3384,6 +3384,7 @@
   bindEvents();
   initViewSwipe();
   initTaskCardSwipe();
+  initTasksListReorder();
   initBottomSheetResize();
   initDragAndDrop();
   initPWA();
