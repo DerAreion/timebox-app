@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, maximum-scale=1.0, user-scalable=no" />
   <meta name="theme-color" content="#4f46e5" />
-  <meta name="description" content="Offline-fähiger Timebox-Planer mit Haupt- und Unterlisten, Fälligkeitsdaten und Drag-&-Drop-Kalender." />
+  <meta name="description" content="Offline-fähiger Timebox-Planer mit Haupt- und Unterlisten, Wochen- & Tageskalender, Pomodoro-Timer und Drag & Drop." />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="apple-mobile-web-app-title" content="Timebox" />
@@ -17,7 +17,7 @@
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- Top Navigation Bar (ohne Burger-Menü) -->
+    <!-- Top Navigation Bar -->
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand">
@@ -30,6 +30,10 @@
       <nav class="view-switcher" role="tablist" aria-label="Ansichten">
         <button id="tabTasks" class="view-tab active" role="tab" aria-selected="true" data-view="tasks">Aufgaben</button>
         <button id="tabCalendar" class="view-tab" role="tab" aria-selected="false" data-view="calendar">Kalender</button>
+        <button id="tabPomodoro" class="view-tab" role="tab" aria-selected="false" data-view="pomodoro">
+          <span>Pomodoro</span>
+          <span id="pomoTabBadge" class="pomo-tab-badge hidden">25:00</span>
+        </button>
       </nav>
 
       <div class="topbar-right">
@@ -44,11 +48,11 @@
       </div>
     </header>
 
-    <!-- Wisch-Bereich für Wechsel zwischen Aufgaben <-> Kalender -->
+    <!-- Wisch-Bereich für Wechsel zwischen Aufgaben <-> Kalender <-> Pomodoro -->
     <div id="mainSwipeArea" class="main-swipe-area">
       <!-- VIEW 1: AUFGABEN & LISTEN -->
       <main id="tasksView" class="view active tasks-layout">
-        <!-- Desktop Sidebar (nur auf breiten Bildschirmen) -->
+        <!-- Desktop Sidebar -->
         <aside id="sidebar" class="sidebar desktop-only" aria-label="Listen-Navigation">
           <div class="smart-lists">
             <button class="nav-item active" data-filter-type="myday">
@@ -79,10 +83,14 @@
         </aside>
 
         <section class="tasks-main">
-          <!-- Direkte Haupt- & Unterlisten-Auswahl oben -->
-          <div class="inline-lists-panel">
-            <div id="topMainListsBar" class="lists-chip-row no-swipe" role="navigation" aria-label="Hauptlisten"></div>
-            <div id="topSublistsWrapper" class="sublists-bar-wrapper hidden">
+          <!-- 3-teiliges Listen-System: 1. Systemisch | 2. Eigene Hauptlisten | 3. Unterlisten -->
+          <div class="inline-lists-panel three-tier-panel">
+            <!-- Ebene 1: Systemische Listen -->
+            <div id="topSystemListsBar" class="lists-chip-row tier-row-system no-swipe" role="navigation" aria-label="Systemlisten"></div>
+            <!-- Ebene 2: Eigene Hauptlisten -->
+            <div id="topCustomListsBar" class="lists-chip-row tier-row-custom no-swipe" role="navigation" aria-label="Eigene Listen"></div>
+            <!-- Ebene 3: Unterlisten der gewählten Hauptliste -->
+            <div id="topSublistsWrapper" class="sublists-bar-wrapper tier-row-sublists hidden">
               <div id="topSublistsBar" class="lists-chip-row sublists-chip-row no-swipe" role="navigation" aria-label="Unterlisten"></div>
             </div>
           </div>
@@ -102,7 +110,7 @@
               </label>
             </div>
 
-            <!-- Schnell-Erstellen ohne Datumszwang (Datum beim Anklicken der Aufgabe) -->
+            <!-- Schnell-Erstellen -->
             <form id="quickAddForm" class="quick-add-form" autocomplete="off">
               <input
                 type="text"
@@ -121,28 +129,35 @@
         </section>
       </main>
 
-      <!-- VIEW 2: KALENDER & TIMEBOXING -->
+      <!-- VIEW 2: KALENDER & TIMEBOXING (Woche + Tag + Monat + verstellbare Kacheln) -->
       <main id="calendarView" class="view calendar-layout">
         <div class="cal-header">
           <div class="cal-nav-group">
-            <button id="calPrevDayBtn" class="icon-btn" aria-label="Vorheriger Tag" title="Vorheriger Tag">‹</button>
+            <button id="calPrevBtn" class="icon-btn" aria-label="Zurück" title="Zurück">‹</button>
             <button id="calMonthToggleBtn" class="cal-date-toggle" aria-expanded="false" aria-controls="calMonthDrawer">
-              <span id="calSelectedDateLabel">Mo, 14. Dez 2026</span>
+              <span id="calSelectedDateLabel">KW 51 · Dez</span>
               <span class="cal-month-pill">Monat <span id="calMonthChevron" class="chevron">▾</span></span>
             </button>
-            <button id="calNextDayBtn" class="icon-btn" aria-label="Nächster Tag" title="Nächster Tag">›</button>
+            <button id="calNextBtn" class="icon-btn" aria-label="Weiter" title="Weiter">›</button>
           </div>
-          <button id="calTodayBtn" class="cal-today-btn">Heute</button>
+
+          <div class="cal-header-right">
+            <div class="cal-mode-switch" role="group" aria-label="Kalenderansicht">
+              <button type="button" id="calModeWeekBtn" class="cal-mode-btn active" data-cal-mode="week">Woche</button>
+              <button type="button" id="calModeDayBtn" class="cal-mode-btn" data-cal-mode="day">Tag</button>
+            </div>
+            <button id="calTodayBtn" class="cal-today-btn">Heute</button>
+          </div>
         </div>
 
-        <!-- Herunterklappbare Monatsansicht (nur Nummern + Drag & Drop) -->
+        <!-- Herunterklappbare Monatsansicht -->
         <div id="calMonthDrawer" class="cal-month-drawer" aria-hidden="true">
           <div class="cal-month-inner">
             <div class="cal-month-bar">
               <button id="monthPrevBtn" class="month-nav-btn" aria-label="Vorheriger Monat">‹</button>
               <div class="month-title-wrap">
                 <span id="monthLabel" class="month-label">Dezember 2026</span>
-                <span class="month-drop-hint">Aufgabe per Drag &amp; Drop auf Tag ziehen</span>
+                <span class="month-drop-hint">Auf Tag ziehen zum Planen · Nach unten ziehen zum Entfernen</span>
               </div>
               <button id="monthNextBtn" class="month-nav-btn" aria-label="Nächster Monat">›</button>
             </div>
@@ -153,14 +168,22 @@
           </div>
         </div>
 
-        <!-- Tagesaufgaben & Stundenplan -->
+        <!-- Tagesaufgaben-Leiste -->
+        <div id="calDayTasksStrip" class="cal-day-tasks-strip"></div>
+
+        <!-- Wochentags-Kopfzeile (nur in Wochenansicht) -->
+        <div id="calWeekDaysHeader" class="cal-week-days-header hidden"></div>
+
+        <!-- Scrollbarer Wochen- oder Tagesstundenplan mit verstellbaren Kacheln -->
         <div id="calDayScroll" class="cal-day-scroll">
-          <div id="calDayTasksStrip" class="cal-day-tasks-strip"></div>
           <div id="calTimeline" class="cal-timeline"></div>
         </div>
 
-        <!-- Per Touch verschiebbares & ein-/ausklappbares Aufgabenfenster -->
+        <!-- Per Touch verschiebbares & ein-/ausklappbares Aufgabenfenster (auch Drop-Zone zum Entfernen aus Kalender) -->
         <section id="calBottomSheet" class="cal-bottom-sheet" aria-label="Aufgabenfenster">
+          <div id="sheetRemoveDropBanner" class="sheet-remove-banner hidden">
+            <span>↓ Hier ablegen, um aus dem Kalender zu entfernen</span>
+          </div>
           <div id="sheetHandleBar" class="sheet-handle-bar no-swipe">
             <div class="sheet-grip" aria-hidden="true"></div>
             <div class="sheet-bar-row">
@@ -183,6 +206,60 @@
             <div id="sheetTasksList" class="sheet-tasks-list"></div>
           </div>
         </section>
+      </main>
+
+      <!-- VIEW 3: POMODORO TIMER -->
+      <main id="pomodoroView" class="view pomodoro-layout">
+        <div class="pomo-scroll">
+          <div class="pomo-card">
+            <div class="pomo-modes no-swipe" role="group" aria-label="Pomodoro Modus">
+              <button type="button" class="pomo-mode-btn active" data-pomo-mode="focus">Fokus</button>
+              <button type="button" class="pomo-mode-btn" data-pomo-mode="short">Kurze Pause</button>
+              <button type="button" class="pomo-mode-btn" data-pomo-mode="long">Lange Pause</button>
+            </div>
+
+            <div class="pomo-ring-wrap">
+              <svg class="pomo-ring-svg" viewBox="0 0 220 220" aria-hidden="true">
+                <circle class="pomo-ring-track" cx="110" cy="110" r="96" />
+                <circle id="pomoRingProgress" class="pomo-ring-progress" cx="110" cy="110" r="96" />
+              </svg>
+              <div class="pomo-time-center">
+                <div id="pomoPhaseLabel" class="pomo-phase-label">Fokuszeit</div>
+                <div id="pomoTimeDisplay" class="pomo-time-display">25:00</div>
+                <div id="pomoRoundLabel" class="pomo-round-label">🍅 Heute: 0 Runden</div>
+              </div>
+            </div>
+
+            <div class="pomo-controls">
+              <button type="button" id="pomoStartPauseBtn" class="btn btn-primary pomo-main-btn">Start</button>
+              <button type="button" id="pomoResetBtn" class="btn btn-secondary">Reset</button>
+              <button type="button" id="pomoSkipBtn" class="btn btn-secondary" title="Zur nächsten Phase wechseln">Weiter ⏭</button>
+            </div>
+
+            <div class="pomo-task-box">
+              <label for="pomoTaskSelect">Aktuelle Fokus-Aufgabe (optional)</label>
+              <div class="pomo-task-row">
+                <select id="pomoTaskSelect"></select>
+                <button type="button" id="pomoCompleteTaskBtn" class="btn btn-secondary hidden" title="Ausgewählte Aufgabe als erledigt abhaken">✓ Erledigt</button>
+              </div>
+            </div>
+
+            <div class="pomo-durations">
+              <div class="pomo-dur-item">
+                <label for="pomoFocusMins">Fokus (Min.)</label>
+                <input type="number" id="pomoFocusMins" min="1" max="120" value="25" />
+              </div>
+              <div class="pomo-dur-item">
+                <label for="pomoShortMins">Kurz (Min.)</label>
+                <input type="number" id="pomoShortMins" min="1" max="45" value="5" />
+              </div>
+              <div class="pomo-dur-item">
+                <label for="pomoLongMins">Lang (Min.)</label>
+                <input type="number" id="pomoLongMins" min="1" max="60" value="15" />
+              </div>
+            </div>
+          </div>
+        </div>
       </main>
     </div>
   </div>
